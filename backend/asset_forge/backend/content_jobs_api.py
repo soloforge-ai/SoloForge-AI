@@ -14,7 +14,7 @@ from backend.soloforge_session import require_soloforge_session
 from backend.content_intake import find_recommendation, recommend_formats, score_idea
 from backend.content_generation import process_selected_job
 from backend.content_router import route_approved_job
-from backend.content_asset_generation import process_asset_job
+from backend.content_asset_generation import process_asset_job, retire_original_for_regeneration
 from backend.asset_provider import requires_ceo_asset_review, require_ceo_render_provenance
 from backend.audio_generation import process_video_asset_job
 from backend.final_render import process_audio_ready_job
@@ -157,11 +157,17 @@ def _resume_job(job_id: str, status: str) -> None:
         process_audio_ready_job(job_id)
 
 
-def _patch_job(job_id: str, body: dict[str, object]) -> dict[str, object]:
+def _patch_job(job_id: str, body: dict[str, object], *, expected: dict[str, object] | None = None) -> dict[str, object]:
     encoded = urllib.parse.quote(job_id, safe="")
+    path = f"content_jobs?id=eq.{encoded}"
+    if expected is not None:
+        previous = urllib.parse.quote(json.dumps(expected.get("content_package") or {}, separators=(",", ":")), safe="")
+        status = urllib.parse.quote(str(expected["status"]), safe="")
+        path += (f"&status=eq.{status}&content_package=eq.{previous}"
+                 "&content_package->>byop_principal=is.null")
     rows = _supabase_request(
         "PATCH",
-        f"content_jobs?id=eq.{encoded}",
+        path,
         body=body,
         prefer="return=representation",
     ) or []
@@ -611,6 +617,7 @@ def regenerate_content_job(
     package = dict(current.get("content_package") or {})
     for key in _GENERATED_PACKAGE_KEYS:
         package.pop(key, None)
+    retire_original_for_regeneration(package)
     ceo_asset = requires_ceo_asset_review(package)
     if ceo_asset:
         package["ceo_identity_required"] = True
@@ -643,6 +650,7 @@ def regenerate_content_job(
                if ceo_asset else {}),
             "updated_at": _now(),
         },
+        expected=current,
     )
     background_tasks.add_task(process_selected_job, job_id)
     return selected
