@@ -2,70 +2,18 @@ from pathlib import Path
 
 
 class ProjectIntelligenceWriter:
-
-    def write(
-        self,
-        intelligence,
-        output: Path,
-    ):
-
-        lines = []
-
-        lines.append("# SoloForge AI Project Intelligence")
-        lines.append("")
-
-        lines.append("## Completed Features")
-        lines.append("")
-
-        for item in intelligence.completed_features:
-            lines.append(f"- ✅ {item}")
-
-        lines.append("")
-
-        lines.append("## In Progress")
-        lines.append("")
-
-        for item in intelligence.in_progress_features:
-            lines.append(f"- 🟡 {item}")
-
-        lines.append("")
-
-        lines.append("## Missing Features")
-        lines.append("")
-
-        for item in intelligence.missing_features:
-            lines.append(f"- ❌ {item}")
-
-        lines.append("")
-
-        lines.append("## Duplicate Filenames")
-        lines.append("")
-
-        for item in intelligence.duplicate_files:
-            lines.append(f"- {item}")
-
-        lines.append("")
-
-        lines.append("## Possible Orphan Files")
-        lines.append("")
-
-        for item in intelligence.orphan_files:
-            lines.append(f"- {item}")
-
-        lines.append("")
-
-        lines.append("## Recommendations")
-        lines.append("")
-
-        for item in intelligence.recommendations:
-            lines.append(f"- {item}")
-
-        output.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        output.write_text(
-            "\n".join(lines),
-            encoding="utf-8",
-        )
+    def write(self, intelligence, output: Path):
+        lines = ["# SoloForge AI Project Intelligence", "",
+                 "Source evidence only; no tests, CI, runtime or owner approval inferred.",
+                 "NOT_VERIFIED means evidence exists; UNKNOWN means insufficient evidence, not absence.", ""]
+        for feature, evidence in intelligence.feature_evidence.items():
+            lines.extend([f"## {feature}: {evidence['state']}", "", evidence['basis']])
+            lines.extend(f"- {path}" for path in evidence["evidence_paths"])
+            lines.append("")
+        for label, values in (("Same-name candidates (not confirmed duplicates)", intelligence.duplicate_files),
+                              ("Unreferenced candidates (partial coverage, not dead code)", intelligence.orphan_files),
+                              ("Review notes (not an implementation backlog)", intelligence.recommendations)):
+            lines.extend([f"## {label}", ""])
+            lines.extend(f"- {value}" for value in values)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("\n".join(lines), encoding="utf-8")

@@ -10,6 +10,7 @@ class JsonWriter:
         self,
         inventory: list[InventoryItem],
         output_file: Path,
+        provenance: dict | None = None,
     ) -> None:
 
         output_file.parent.mkdir(
@@ -21,6 +22,7 @@ class JsonWriter:
             "version": "1.0",
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "total_files": len(inventory),
+            "provenance": provenance or {"state": "UNKNOWN"},
             "items": [
                 item.to_dict()
                 for item in inventory

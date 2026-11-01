@@ -10,7 +10,7 @@ from .config import (
 
 
 class ProjectScanner:
-    def scan(self) -> list[Path]:
+    def scan(self, exclude_paths=()) -> list[Path]:
         files: list[Path] = []
 
         for folder in SCAN_FOLDERS:
@@ -21,6 +21,10 @@ class ProjectScanner:
 
             for file in root.rglob("*"):
 
+                if file.is_symlink() or any(file.resolve().is_relative_to(Path(p).resolve()) for p in exclude_paths):
+                    continue
+                if file.name.startswith(".") or file.name.lower() in {"credentials.json", "secrets.json"}:
+                    continue
                 if not file.is_file():
                     continue
 
