@@ -2,6 +2,7 @@ from pathlib import Path
 
 from .models.inventory_item import InventoryItem
 from .parsers.dart_parser import DartParser
+from .config import PROJECT_ROOT
 
 
 class InventoryBuilder:
@@ -29,7 +30,7 @@ class InventoryBuilder:
         ".md": "Markdown",
     }
 
-    def build(self, files: list[Path]) -> list[InventoryItem]:
+    def build(self, files: list[Path], root: Path = PROJECT_ROOT) -> list[InventoryItem]:
 
         inventory: list[InventoryItem] = []
 
@@ -38,15 +39,21 @@ class InventoryBuilder:
         for file in files:
 
             item = InventoryItem(
-                path=str(file),
+                path=file.resolve().relative_to(root.resolve()).as_posix(),
                 name=file.name,
                 extension=file.suffix,
                 language=self._language(file),
-                category=self._category(file),
+                category=self._category(file.relative_to(root)),
             )
 
             if file.suffix == ".dart":
-                parser.parse(file, item)
+                try:
+                    parser.parse(file, item)
+                    item.parser_coverage = "DART_REGEX_PARTIAL"
+                    item.evidence_state = "DETECTED"
+                    item.verification_state = "NOT_VERIFIED"
+                except (OSError, UnicodeError):
+                    item.parser_coverage = "READ_ERROR"
 
             inventory.append(item)
 

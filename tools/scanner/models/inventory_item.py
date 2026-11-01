@@ -9,6 +9,10 @@ class InventoryItem:
     language: str
     category: str
 
+    evidence_state: str = "UNKNOWN"
+    parser_coverage: str = "UNSUPPORTED"
+    verification_state: str = "UNKNOWN"
+
     classes: list[str] = field(default_factory=list)
     methods: list[str] = field(default_factory=list)
     enums: list[str] = field(default_factory=list)

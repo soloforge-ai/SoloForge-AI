@@ -31,6 +31,9 @@ FEATURE_RULES = {
     "Authentication": [
         "login_page.dart",
         "auth_service.dart",
+        "owner_v2.py",
+        "owner_v2_session_service.dart",
+        "soloforge_session_service.dart",
     ],
     "Settings": [
         "settings_page.dart",
@@ -40,6 +43,7 @@ FEATURE_RULES = {
     ],
     "Export": [
         "export_service.dart",
+        "content_job_service.dart",
     ],
 }
 
@@ -59,36 +63,14 @@ class ProjectIntelligenceBuilder:
 
         intelligence = ProjectIntelligence()
 
-        names = {item.name for item in inventory}
-
-        # ----------------------------
-        # Feature Detection
-        # ----------------------------
-
-        for feature, required in FEATURE_RULES.items():
-
-            found = sum(
-                filename in names
-                for filename in required
-            )
-
-            if found == len(required):
-
-                intelligence.completed_features.append(
-                    feature
-                )
-
-            elif found > 0:
-
-                intelligence.in_progress_features.append(
-                    feature
-                )
-
-            else:
-
-                intelligence.missing_features.append(
-                    feature
-                )
+        # File paths are discovery hints only, never evidence of absence/completion.
+        for feature, hints in FEATURE_RULES.items():
+            evidence = [item.path for item in inventory if item.name in hints]
+            intelligence.feature_evidence[feature] = {
+                "state": "NOT_VERIFIED" if evidence else "UNKNOWN",
+                "evidence_paths": sorted(evidence),
+                "basis": "Path hints only; functional verification not collected.",
+            }
 
         # ----------------------------
         # Duplicate filenames
@@ -139,22 +121,16 @@ class ProjectIntelligenceBuilder:
         # Recommendations
         # ----------------------------
 
-        if intelligence.missing_features:
-
-            intelligence.recommendations.append(
-                "Implement missing features."
-            )
-
         if intelligence.duplicate_files:
 
             intelligence.recommendations.append(
-                "Review duplicate filenames."
+                "Inspect same-name candidates; names alone do not prove duplicated logic."
             )
 
         if intelligence.orphan_files:
 
             intelligence.recommendations.append(
-                "Review orphan files."
+                "Inspect unreferenced candidates; partial static coverage does not prove dead code."
             )
 
         return intelligence
