@@ -881,6 +881,116 @@ Last Review Date
 
 This structure can later become a spreadsheet or internal SoloForge portfolio dashboard.
 
+## 18.1 Capability Verification Ledger
+
+This ledger indexes existing evidence; it does not replace portfolio classifications, Scanner terminology, or owner-approved sprint decisions. Missing evidence is `NOT_VERIFIED`, not a new implementation task or execution authorization. Technical evidence remains in SHA-pinned GitHub source, tests, CI and referenced artifacts; no duplicate runtime registry is introduced.
+
+Reporting levels: `DETECTED` (source exists), `TESTED` (executed tests support the stated scope), `OPERATIONAL` (demonstrated behavior in the named environment), `PRODUCTION_VERIFIED` (actual production behavior verified), `COMMERCIAL_READY` (product, UX, security, operations and commercial acceptance satisfied), and `NOT_VERIFIED` (insufficient evidence for the claimed scope). These levels do not change Scanner `DETECTED` / `UNKNOWN` / `NOT_VERIFIED` semantics. Green CI alone does not establish operational or commercial readiness.
+
+Evidence reviewed on 2026-11-01 (Asia/Bangkok). Current source baseline is `dca105718f362deabdbad31fa4863008ae6338a3`. Shared CI evidence below ran on PR #229 head `52fc0723c93bb5fb4f3d13667edc8a9c86a6b904`, not a post-merge CI run. Its Git tree and merged main tree match: `ea533adbfd67753a6bbadeaf3ed1d6a04db2ab48`. Backend CI passed 1,031 tests; Flutter CI passed its tests and APK build. Scanner alone also has post-merge local regression and CLI acceptance evidence. Historical claims below are retained as historical records, not reverified production evidence.
+
+### CAP-001 — Project Scanner v1
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-001 |
+| Capability Name | Project Scanner v1 |
+| Module / Source Path | [`tools/scanner/main.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/tools/scanner/main.py); [`tools/scanner/provenance.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/tools/scanner/provenance.py) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [PR #229](https://github.com/soloforge-ai/SoloForge-AI/pull/229); [Backend CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070622); [`tools/scanner/tests/test_reliability.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/tools/scanner/tests/test_reliability.py) |
+| Verification Environment | Local CLI and offline pytest on merged source; supporting GitHub CI. |
+| Verification Date | 2026-11-01 — local operational acceptance and 18 regression tests passed; CLI exit 0, 368 scanned files, nine readable artifacts, valid SHA-matched snapshot, dirty=false. |
+| Verification Level | `OPERATIONAL — LOCAL` |
+| Historical Evidence | Pre-merge local and CI verification retained through PR #229; historical production evidence: NOT_VERIFIED. |
+| Known Limitations | Incomplete parser coverage; duplicate/orphan results are candidates only. Not production verification. Consumers must reject INVALID or incomplete snapshots. Local acceptance artifact permalink: NOT_VERIFIED; the run was witnessed locally and accepted by the owner in this session. |
+| Owner Decision Reference | Owner-approved Scanner v1 delivery and Operational Acceptance & Closeout in the current session; PR #229 records delivery scope. [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) remains the priority authority. |
+| Last Reviewed | 2026-11-01 |
+
+### CAP-002 — Asset Forge
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-002 |
+| Capability Name | Asset Forge |
+| Module / Source Path | [`backend/asset_forge/main.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/main.py); [`backend/asset_forge/backend/output_quality.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/output_quality.py) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [Backend CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070622); [`backend/tests/test_asset_forge_output_quality.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/tests/test_asset_forge_output_quality.py); [Existing Career OS evidence record](https://app.notion.com/p/3cb2404effdb81d6b2b0d9224e522dca) |
+| Verification Environment | Current offline/backend CI and supporting Flutter CI; historical physical Android device separately recorded. |
+| Verification Date | 2026-11-01 — current CI run verified. Historical owner-accepted Android E2E date is recorded as 2026-09-04 in CURRENT_SPRINT; exact historical build SHA: NOT_VERIFIED. |
+| Verification Level | `TESTED — OFFLINE / CI` |
+| Historical Evidence | CURRENT_SPRINT records owner-accepted Android E2E and Working Product #1. Career OS records generation, 2x2 master sheet, four sticker outputs, transparent PNGs and ZIP packaging. Historical raw artifact/build association: NOT_VERIFIED. |
+| Known Limitations | Preserve WORKING PRODUCT classification. Residual white-fringe/jagged-edge background-removal QA boundary remains unresolved in the evidence record; closure evidence: NOT_VERIFIED. Current production/device E2E and commercial readiness: NOT_VERIFIED. |
+| Owner Decision Reference | [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) — Retained Completed Product; existing portfolio section 4.2 remains unchanged. |
+| Last Reviewed | 2026-11-01 |
+
+### CAP-003 — Owner Identity V2
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-003 |
+| Capability Name | Owner Identity V2 |
+| Module / Source Path | [`backend/asset_forge/backend/owner_v2.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/owner_v2.py); [`backend/asset_forge/backend/soloforge_session.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/soloforge_session.py) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [Backend CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070622); [`backend/asset_forge/tests/test_owner_v2.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/tests/test_owner_v2.py); [`docs/OWNER_IDENTITY_V2.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/OWNER_IDENTITY_V2.md) |
+| Verification Environment | Offline SQL/backend/HTTP tests and GitHub CI; delivery/REST test transports are substituted. |
+| Verification Date | 2026-11-01 — CI evidence verified; production migration and login/session/logout E2E date: NOT_VERIFIED. |
+| Verification Level | `TESTED — OFFLINE / CI` |
+| Historical Evidence | Development scope accepted complete on 2026-10-31; earlier email-first activation assumptions superseded by GitHub OAuth-first decision. |
+| Known Limitations | Current production migration, seed/configuration, login/session/logout E2E: NOT_VERIFIED. OAuth alone is not Owner authorization; verified Owner Registry binding is required. Email OTP remains inactive. No V2 rejection fallback to legacy tokens. |
+| Owner Decision Reference | [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) — closure decision; [`docs/OWNER_IDENTITY_V2.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/OWNER_IDENTITY_V2.md) — GitHub primary decision dated 2026-10-26. |
+| Last Reviewed | 2026-11-01 |
+
+### CAP-004 — Content Factory
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-004 |
+| Capability Name | Content Factory |
+| Module / Source Path | [`backend/asset_forge/backend/content_generation.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/content_generation.py); [`backend/asset_forge/backend/content_router.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/content_router.py); [`backend/asset_forge/backend/content_asset_generation.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/content_asset_generation.py); [`backend/asset_forge/backend/final_render.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/final_render.py) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [Backend CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070622); [`backend/asset_forge/tests/test_content_ceo_asset_e2e.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/tests/test_content_ceo_asset_e2e.py); [`docs/MVP_PUBLORA_ISOLATION.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/MVP_PUBLORA_ISOLATION.md) |
+| Verification Environment | Offline/mock provider and storage integration; offline render verification and GitHub CI. |
+| Verification Date | 2026-11-01 — CI evidence verified; full live workflow verification date: NOT_VERIFIED. |
+| Verification Level | `TESTED — OFFLINE / CI` |
+| Historical Evidence | Historical State Reset / Content Factory E2E initiative is retained as paused in CURRENT_SPRINT; historical planning is not execution authorization. |
+| Known Limitations | Full live input-to-output orchestration and destination behavior: NOT_VERIFIED. Mocked E2E is not live E2E. Publishing remains disabled; worker/provider/publishing execution requires separate explicit authorization. |
+| Owner Decision Reference | [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) — historical/paused initiative; [`docs/MVP_PUBLORA_ISOLATION.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/MVP_PUBLORA_ISOLATION.md) — MVP Save / Export boundary. |
+| Last Reviewed | 2026-11-01 |
+
+### CAP-005 — Image Export
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-005 |
+| Capability Name | Image Export |
+| Module / Source Path | [`frontend/lib/services/content_job_service.dart`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/frontend/lib/services/content_job_service.dart) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [Flutter CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070638); [`frontend/test/content_job_export_test.dart`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/frontend/test/content_job_export_test.dart) |
+| Verification Environment | Flutter mocked HTTP tests and GitHub CI; source includes downloadReadyImage() at line 502 of the pinned source. |
+| Verification Date | 2026-11-01 — CI evidence verified; current device/browser save/share E2E date: NOT_VERIFIED. |
+| Verification Level | `TESTED — MOCKED / CI` |
+| Historical Evidence | Asset Forge historical local export/ZIP evidence belongs to its recorded product/build scope; it is not proof of current Content Job device/browser export. |
+| Known Limitations | Current device/browser save/share E2E: NOT_VERIFIED. downloadReadyImage() provides download validation, not proof of complete OS/browser save behavior. Source detection is not functional or production verification. |
+| Owner Decision Reference | [`docs/MVP_PUBLORA_ISOLATION.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/MVP_PUBLORA_ISOLATION.md) — local Save / Export is MVP output path; [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) — verification boundaries. |
+| Last Reviewed | 2026-11-01 |
+
+### CAP-006 — Pollinations OAuth / BYOP
+
+| Field | Record |
+|---|---|
+| Capability ID | CAP-006 |
+| Capability Name | Pollinations OAuth / BYOP |
+| Module / Source Path | [`backend/asset_forge/backend/pollinations_oauth_router.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/pollinations_oauth_router.py); [`backend/asset_forge/backend/byop_router.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/byop_router.py); [`backend/asset_forge/backend/pollinations_sk_lifecycle.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/backend/pollinations_sk_lifecycle.py) |
+| Source Commit SHA | `dca105718f362deabdbad31fa4863008ae6338a3` |
+| Evidence URL | [Backend CI](https://github.com/soloforge-ai/SoloForge-AI/actions/runs/41277070622); [`backend/asset_forge/tests/test_pollinations_sk_lifecycle.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/tests/test_pollinations_sk_lifecycle.py); [`backend/asset_forge/tests/test_pollinations_owner_binding.py`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/backend/asset_forge/tests/test_pollinations_owner_binding.py); [PR #212](https://github.com/soloforge-ai/SoloForge-AI/pull/212) |
+| Verification Environment | Offline/mocked lifecycle and owner-binding tests; GitHub CI. Current live provider/wallet environment not tested here. |
+| Verification Date | 2026-11-01 — CI evidence verified; current live generation/spending E2E date: NOT_VERIFIED. |
+| Verification Level | `TESTED — OFFLINE / CI` |
+| Historical Evidence | Development scope accepted complete on 2026-10-31; CURRENT_SPRINT records connection/SK verification as reported. This does not establish current live generation or settlement evidence. |
+| Known Limitations | Current live generation, wallet spending and settlement E2E: NOT_VERIFIED. Preserve fail-closed owner/provider identity, wallet consent and budget boundaries; OAuth is not spending authorization. SK expiry/reconnect/credential history improvements remain owner-deferred, not reopened tasks. |
+| Owner Decision Reference | [`docs/CURRENT_SPRINT.md`](https://github.com/soloforge-ai/SoloForge-AI/blob/dca105718f362deabdbad31fa4863008ae6338a3/docs/CURRENT_SPRINT.md) — Pollinations closure, deferred lifecycle scope and execution boundary. |
+| Last Reviewed | 2026-11-01 |
+
 ---
 
 # 19. Source Status
