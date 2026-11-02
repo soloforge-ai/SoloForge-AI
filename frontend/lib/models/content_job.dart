@@ -7,6 +7,55 @@ enum ContentReadinessGroup {
   drafts,
 }
 
+class ContentSpecification {
+  const ContentSpecification({this.constraints = const []});
+
+  final List<String> constraints;
+
+  Map<String, dynamic> toJson() => {
+        'version': 1, 'platform': 'threads', 'channel_id': '@aiaize',
+        'media_type': 'text', 'post_count': 5, 'sequence_type': 'connected',
+        'content_constraints': constraints,
+      };
+
+  factory ContentSpecification.fromJson(Map<dynamic, dynamic> json) {
+    final constraints = json['content_constraints'] ?? const <String>[];
+    if (json['version'] != 1 || json['version'] is! int ||
+        json['platform'] != 'threads' || json['channel_id'] != '@aiaize' ||
+        json['media_type'] != 'text' || json['post_count'] != 5 ||
+        json['post_count'] is! int || json['sequence_type'] != 'connected' ||
+        constraints is! List || constraints.length > 10 ||
+        constraints.any((item) => item is! String || item.trim().isEmpty || item.trim().runes.length > 500)) {
+      throw const FormatException('Invalid text content settings');
+    }
+    return ContentSpecification(constraints: List.unmodifiable(constraints.cast<String>()));
+  }
+}
+
+class ContentPost {
+  const ContentPost({required this.position, required this.text});
+
+  final int position;
+  final String text;
+
+  Map<String, dynamic> toJson() => {'position': position, 'text': text};
+
+  static List<ContentPost> parseSequence(dynamic raw) {
+    if (raw is! List || raw.length != 5) {
+      throw const FormatException('Exactly five posts are required');
+    }
+    return List.unmodifiable(List.generate(5, (index) {
+      final item = raw[index];
+      if (item is! Map || item['position'] is! int || item['position'] != index + 1 ||
+          item['text'] is! String || (item['text'] as String).trim().isEmpty ||
+          (item['text'] as String).trim().runes.length > 500) {
+        throw const FormatException('Five nonempty posts in order 1–5 are required');
+      }
+      return ContentPost(position: index + 1, text: item['text'] as String);
+    }));
+  }
+}
+
 class ContentJob {
   const ContentJob({
     required this.id,
@@ -59,6 +108,27 @@ class ContentJob {
   final DateTime? createdAt;
   final DateTime? updatedAt;
   final Map<String, dynamic> contentPackage;
+
+  bool get isTextSequence => contentPackage.containsKey('content_spec');
+  ContentSpecification? get contentSpec {
+    try {
+      final raw = contentPackage['content_spec'];
+      return raw is Map ? ContentSpecification.fromJson(raw) : null;
+    } on FormatException {
+      return null;
+    }
+  }
+  int? get draftRevision {
+    final value = contentPackage['draft_revision'];
+    return value is int && value >= 0 ? value : null;
+  }
+  List<ContentPost> get posts {
+    try {
+      return ContentPost.parseSequence(contentPackage['posts']);
+    } on FormatException {
+      return const [];
+    }
+  }
 
   String get contentId =>
       contentPackage['content_id']?.toString().trim().isNotEmpty == true

@@ -8,10 +8,11 @@ from typing import Literal
 import urllib.parse
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from backend.soloforge_session import require_soloforge_session
 from backend.content_intake import find_recommendation, recommend_formats, score_idea
+from backend.content_spec import ContentSpec, TextPost, TextSequence, draft_revision
 from backend.content_generation import process_selected_job
 from backend.content_router import route_approved_job
 from backend.content_asset_generation import process_asset_job, retire_original_for_regeneration
@@ -70,21 +71,39 @@ _GENERATED_PACKAGE_KEYS = {
 
 class IdeaAnalyzeRequest(BaseModel):
     idea: str = Field(min_length=3, max_length=4000)
+    content_spec: ContentSpec | None = None
 
 
 class IdeaCreateRequest(BaseModel):
     idea: str = Field(min_length=3, max_length=4000)
-    recommendation_id: str = Field(min_length=1, max_length=80)
+    recommendation_id: str | None = Field(default=None, min_length=1, max_length=80)
     action: str = Field(default="generate", pattern="^(generate|save)$")
+    content_spec: ContentSpec | None = None
+
+    @model_validator(mode="after")
+    def require_legacy_recommendation(self):
+        if self.content_spec is None and self.recommendation_id is None:
+            raise ValueError("recommendation_id is required without content_spec")
+        return self
 
 
 class ContentDraftUpdate(BaseModel):
+    posts: list[TextPost] | None = Field(default=None, min_length=5, max_length=5)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
     hook: str | None = Field(default=None, max_length=4000)
     script: str | None = Field(default=None, max_length=20000)
     caption: str | None = Field(default=None, max_length=10000)
     cta: str | None = Field(default=None, max_length=4000)
     visual_prompt: str | None = Field(default=None, max_length=20000)
     motion_prompt: str | None = Field(default=None, max_length=20000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_package_overrides(cls, value):
+        if (isinstance(value, dict) and value.keys() & {"posts", "expected_revision"}
+                and value.keys() & {"content_spec", "draft_revision", "content_package"}):
+            raise ValueError("Specification and revision are server-owned")
+        return value
 
 
 class ProductGroundingUpdate(BaseModel):
@@ -179,7 +198,7 @@ def _patch_job(job_id: str, body: dict[str, object], *, expected: dict[str, obje
 
 @router.post("/idea/analyze")
 def analyze_idea(request: IdeaAnalyzeRequest) -> dict[str, object]:
-    return recommend_formats(request.idea)
+    return recommend_formats(request.idea, request.content_spec)
 
 
 @router.post("/idea/create")
@@ -192,16 +211,17 @@ def create_from_idea(
     if request.action == "generate":
         require_generation_execution()
     try:
-        recommendation = find_recommendation(
-            request.idea,
-            request.recommendation_id,
+        recommendation = (
+            recommend_formats(request.idea, request.content_spec)["options"][0]
+            if request.content_spec is not None
+            else find_recommendation(request.idea, request.recommendation_id)
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     score = score_idea(request.idea)
     next_status = "SELECTED" if request.action == "generate" else "BACKLOG"
-    recommendation_set = recommend_formats(request.idea)
+    recommendation_set = recommend_formats(request.idea, request.content_spec)
     package = {
         "format": recommendation["id"],
         "goal": recommendation["goal"],
@@ -222,6 +242,8 @@ def create_from_idea(
             "human_override": request.action == "generate" and score["decision"] != "SELECTED",
         },
     }
+    if request.content_spec is not None:
+        package.update({"content_spec": request.content_spec.model_dump(), "draft_revision": 0})
     rows = _supabase_request(
         "POST",
         "content_jobs",
@@ -414,6 +436,35 @@ def update_content_draft(
 ) -> dict[str, object]:
     _require_session(authorization)
     current = _get_row(job_id)
+    package = dict(current.get("content_package") or {})
+    if "content_spec" in package:
+        try:
+            ContentSpec.model_validate(package["content_spec"])
+            revision = draft_revision(package)
+            sequence = TextSequence.model_validate({"posts": request.posts})
+        except ValueError as exc:
+            raise HTTPException(422, "A complete valid five-post sequence is required") from exc
+        if request.expected_revision is None:
+            raise HTTPException(422, "expected_revision is required")
+        if request.model_fields_set - {"posts", "expected_revision"}:
+            raise HTTPException(422, "Only posts can be edited for a text sequence")
+        allowed = {"BACKLOG", "READY_FOR_REVIEW"}
+        if current.get("status") == "GENERATION_FAILED":
+            try:
+                TextSequence.model_validate({"posts": package.get("posts")})
+                allowed.add("GENERATION_FAILED")
+            except ValidationError:
+                pass
+        if current.get("status") not in allowed:
+            raise HTTPException(409, "Sequence is not editable in the current state")
+        if request.expected_revision != revision:
+            raise HTTPException(409, "Draft changed; reload before saving")
+        package.update({"posts": sequence.model_dump()["posts"], "draft_revision": revision + 1})
+        return _patch_job(job_id, {
+            "content_package": package, "qa_status": "PENDING", "updated_at": _now(),
+        }, expected=current)
+    if request.posts is not None or request.expected_revision is not None:
+        raise HTTPException(422, "Sequence fields require content_spec")
     if current.get("status") not in {"READY_FOR_REVIEW", "BACKLOG"}:
         raise HTTPException(
             status_code=409,
@@ -524,6 +575,8 @@ def approve_content_job(
 ) -> dict[str, object]:
     _require_session(authorization)
     current = _get_row(job_id)
+    if "content_spec" in (current.get("content_package") or {}):
+        raise HTTPException(409, "Text sequence MVP is a draft-only workflow")
     if current.get("status") != "READY_FOR_REVIEW":
         raise HTTPException(
             status_code=409,
@@ -615,6 +668,14 @@ def regenerate_content_job(
 
     require_generation_execution()
     package = dict(current.get("content_package") or {})
+    if "content_spec" in package:
+        ContentSpec.model_validate(package["content_spec"])
+        selected = _patch_job(job_id, {
+            "status": "SELECTED", "error_message": None, "retry_count": 0,
+            "updated_at": _now(),
+        }, expected=current)
+        background_tasks.add_task(process_selected_job, job_id)
+        return selected
     for key in _GENERATED_PACKAGE_KEYS:
         package.pop(key, None)
     retire_original_for_regeneration(package)
