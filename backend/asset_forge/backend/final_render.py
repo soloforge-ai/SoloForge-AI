@@ -6,6 +6,8 @@ from backend.execution_policy import generation_execution_authorized
 
 import asyncio
 import hashlib
+import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
@@ -16,7 +18,7 @@ from tempfile import TemporaryDirectory
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Literal, Sequence
 
 from backend.branding import BRAND_STAMP_VERSION, ffmpeg_brand_filter
 from backend.asset_provider import (
@@ -28,7 +30,7 @@ from backend.shared_supabase import supabase_request as _supabase_request
 AUDIO_BUCKET = "content-audio"
 CONTENT_ASSET_BUCKET = "content-assets"
 VIDEO_BUCKET = "content-video"
-RENDER_VERSION = "final_render_v0.4_brand_stamp"
+RENDER_VERSION = "final_render_v0.5_local_compose"
 
 
 def _required_env(name: str) -> str:
@@ -194,19 +196,147 @@ def _write_srt(script: str, duration: float, path: Path) -> int:
         raise ValueError("Script is empty")
     weights = [max(len(c), 1) for c in chunks]
     total = sum(weights)
-    cursor = 0.0
-    blocks = []
+    if not math.isfinite(duration) or duration <= 0 or round(duration * 1000) < len(chunks):
+        raise ValueError("Insufficient subtitle duration")
+    cursor = 0
+    elapsed_weight = 0
+    duration_ms = round(duration * 1000)
+    cues = []
     for idx, (chunk, weight) in enumerate(zip(chunks, weights), start=1):
-        share = max(duration * weight / total, 1.2)
-        end = min(duration, cursor + share)
-        if idx == len(chunks):
-            end = duration
-        blocks.append(
-            f"{idx}\n{_srt_timestamp(cursor)} --> {_srt_timestamp(end)}\n{chunk}\n"
-        )
+        elapsed_weight += weight
+        end = min(duration_ms - (len(chunks) - idx),
+                  max(cursor + 1, round(duration_ms * elapsed_weight / total)))
+        cues.append(SubtitleCue(cursor / 1000, end / 1000, chunk))
         cursor = end
+    return _write_subtitle_cues(cues, duration, path)
+
+
+@dataclass(frozen=True)
+class SubtitleCue:
+    start: float
+    end: float
+    text: str
+
+
+def _write_subtitle_cues(cues: Sequence[SubtitleCue], duration: float, path: Path) -> int:
+    """Validate millisecond timing before writing; callers supply alignment evidence."""
+    if not cues or not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Subtitle cues and positive duration required")
+    previous_end = 0
+    blocks = []
+    for index, cue in enumerate(cues, 1):
+        if not math.isfinite(cue.start) or not math.isfinite(cue.end):
+            raise ValueError("Subtitle timing must be finite")
+        start, end = round(cue.start * 1000), round(cue.end * 1000)
+        text = cue.text.strip()
+        if (cue.start < 0 or cue.end > duration or start < previous_end or end <= start
+                or not text or "\n" in text or "\r" in text or "-->" in text):
+            raise ValueError("Invalid subtitle timing or text")
+        blocks.append(f"{index}\n{_srt_timestamp(start / 1000)} --> {_srt_timestamp(end / 1000)}\n{text}\n")
+        previous_end = end
     path.write_text("\n".join(blocks), encoding="utf-8")
-    return len(chunks)
+    return len(cues)
+
+
+def _probe_media(path: Path, kind: Literal["video", "audio"]) -> dict[str, Any]:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+         "-show_streams", "-show_format", "-of", "json", str(path)],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    payload = json.loads(result.stdout)
+    stream = next((s for s in payload.get("streams", []) if s.get("codec_type") == kind
+                   and not s.get("disposition", {}).get("attached_pic")), None)
+    if stream is None:
+        raise ValueError(f"Required {kind} stream missing")
+    duration = float(stream.get("duration") or payload.get("format", {}).get("duration") or 0)
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError(f"Invalid {kind} duration")
+    return {**stream, "duration_sec": duration}
+
+
+def render_local_video(
+    base_video: Path, narration: Path, script: str, output: Path, *,
+    duration_policy: Literal["preserve_video", "voiceover"] = "preserve_video",
+    subtitle_cues: Sequence[SubtitleCue] | None = None,
+) -> dict[str, Any]:
+    """Shared local FFmpeg engine; no provider, storage, job or authorization I/O.
+
+    preserve_video pads shorter narration with silence and rejects longer audio.
+    voiceover explicitly retains the legacy loop/trim behavior for worker jobs.
+    Technical PASS never attests speech alignment or grants execution authority.
+    Inputs are local trusted files; output must be a new path. Failed renders
+    leave inputs and previous outputs intact and can be resumed with a new path.
+    """
+    base_video, narration, output = (Path(p).resolve() for p in (base_video, narration, output))
+    if duration_policy not in {"preserve_video", "voiceover"}:
+        raise ValueError("Unknown duration policy")
+    if output in {base_video, narration} or output.exists() or output.suffix.lower() != ".mp4":
+        raise ValueError("Output must be a new MP4 path distinct from inputs")
+    source_hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in (base_video, narration)]
+    visual = _probe_media(base_video, "video")
+    audio = _probe_media(narration, "audio")
+    audio_duration = audio["duration_sec"]
+    target_duration = visual["duration_sec"] if duration_policy == "preserve_video" else audio_duration
+    if duration_policy == "preserve_video" and audio_duration > target_duration:
+        raise ValueError("Narration exceeds video duration; revise audio explicitly")
+    with TemporaryDirectory(prefix="soloforge_compose_", dir=output.parent) as tmp:
+        root = Path(tmp)
+        srt, rendered = root / "subs.srt", root / "final.mp4"
+        count = (_write_srt(script, audio_duration, srt) if subtitle_cues is None
+                 else _write_subtitle_cues(subtitle_cues, audio_duration, srt))
+        style = (
+            "PlayResX=720,PlayResY=1280,FontName=Noto Sans Thai,FontSize=40,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,"
+            "BackColour=&H50000000,BorderStyle=3,Outline=1,Shadow=0,"
+            "Alignment=2,MarginL=34,MarginR=34,MarginV=110"
+        )
+        video_filter = (
+            "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
+            f"subtitles=subs.srt:force_style='{style}',{ffmpeg_brand_filter()},format=yuv420p"
+        )
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1",
+             "-protocol_whitelist", "file,pipe",
+             *(["-stream_loop", "-1"] if duration_policy == "voiceover" else []),
+             "-i", str(base_video), "-protocol_whitelist", "file,pipe", "-i", str(narration),
+             "-vf", video_filter, "-map", "0:v:0", "-map", "1:a:0",
+             "-t", f"{target_duration:.6f}", "-c:v", "libx264", "-preset", "ultrafast",
+             "-crf", "26", "-threads", "1", "-af", "aresample=48000,alimiter=limit=0.90,apad",
+             "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", str(rendered)],
+            cwd=root, check=True, capture_output=True, timeout=180,
+        )
+        video_out, audio_out = _probe_media(rendered, "video"), _probe_media(rendered, "audio")
+        if (video_out.get("width") != 720 or video_out.get("height") != 1280
+                or video_out.get("codec_name") != "h264" or audio_out.get("codec_name") != "aac"
+                or abs(video_out["duration_sec"] - target_duration) > 0.15
+                or abs(audio_out["duration_sec"] - target_duration) > 0.15):
+            raise RuntimeError("Final media streams do not match render contract")
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
+             "-i", str(rendered), "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"],
+            check=True, capture_output=True, timeout=180,
+        )
+        if source_hashes != [hashlib.sha256(p.read_bytes()).hexdigest() for p in (base_video, narration)]:
+            raise RuntimeError("Source media changed during rendering")
+        # Exclusive publication prevents replacing an input/previous result on races.
+        os.link(rendered, output)
+    return {
+        "status": "PASS", "render_version": RENDER_VERSION,
+        "duration_policy": duration_policy, "audio_duration_sec": round(audio_duration, 3),
+        "video_duration_sec": round(video_out["duration_sec"], 3),
+        "output_audio_duration_sec": round(audio_out["duration_sec"], 3),
+        "subtitle_segments": count, "subtitle_layout": "lower_third",
+        "subtitle_timing": "supplied" if subtitle_cues is not None else "estimated",
+        "review_required": True, "resolution": "720x1280",
+        "render_profile": "EXPERIMENT_LOW_MEMORY", "ffmpeg_threads": 1,
+        "audio_present": True, "audio_codec": audio_out["codec_name"],
+        "duration_delta_sec": round(abs(video_out["duration_sec"] - target_duration), 3),
+        "brand_applied": True, "brand_text": "SoloForge AI",
+        "brand_stamp_version": BRAND_STAMP_VERSION, "brand_position": "bottom_right",
+        "source_video_sha256": source_hashes[0], "source_audio_sha256": source_hashes[1],
+        "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+    }
 
 
 def _recover_stale_rendering(stale_minutes: int = 10) -> int:
@@ -384,7 +514,6 @@ def _process_claimed_render(job: dict[str, Any]) -> bool:
             root = Path(tmp)
             base_video = root / "base.mp4"
             audio = root / "voice.mp3"
-            srt = root / "subs.srt"
             output = root / "final.mp4"
 
             _storage_download(AUDIO_BUCKET, str(job["audio_storage_path"]), audio)
@@ -416,62 +545,10 @@ def _process_claimed_render(job: dict[str, Any]) -> bool:
                     capture_output=True,
                 )
 
-            subtitle_count = _write_srt(str(job.get("script") or ""), audio_duration, srt)
-
-            style = (
-                "FontName=Noto Sans Thai,FontSize=16,"
-                "PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,"
-                "BackColour=&H50000000,BorderStyle=3,Outline=1,Shadow=0,"
-                "Alignment=2,MarginL=34,MarginR=34,MarginV=110"
+            qa = render_local_video(
+                base_video, audio, str(job.get("script") or ""), output,
+                duration_policy="voiceover",
             )
-            video_filter = (
-                "scale=720:1280:force_original_aspect_ratio=increase,"
-                "crop=720:1280,"
-                f"subtitles={srt}:force_style='{style}',"
-                f"{ffmpeg_brand_filter()},"
-                "format=yuv420p"
-            )
-            subprocess.run(
-                [
-                    "ffmpeg", "-y",
-                    "-threads", "1",
-                    "-stream_loop", "-1", "-i", str(base_video),
-                    "-i", str(audio),
-                    "-vf", video_filter,
-                    "-map", "0:v:0", "-map", "1:a:0",
-                    "-t", f"{audio_duration:.3f}",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
-                    "-threads", "1",
-                    "-af", "aresample=48000,alimiter=limit=0.90",
-                    "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-                    "-movflags", "+faststart",
-                    str(output),
-                ],
-                check=True,
-                capture_output=True,
-            )
-
-            video_duration = _duration(output)
-            qa = {
-                "status": "PASS",
-                "render_version": RENDER_VERSION,
-                "audio_duration_sec": round(audio_duration, 2),
-                "video_duration_sec": round(video_duration, 2),
-                "subtitle_segments": subtitle_count,
-                "subtitle_layout": "lower_third",
-                "resolution": "720x1280",
-                "render_profile": "EXPERIMENT_LOW_MEMORY",
-                "ffmpeg_threads": 1,
-                "audio_present": True,
-                "audio_codec": "aac_160k_48khz_limited",
-                "duration_delta_sec": round(abs(video_duration - audio_duration), 2),
-                "brand_applied": True,
-                "brand_text": "SoloForge AI",
-                "brand_stamp_version": BRAND_STAMP_VERSION,
-                "brand_position": "bottom_right",
-            }
-            if abs(video_duration - audio_duration) > 1.5:
-                raise RuntimeError("Final video duration does not match voiceover")
 
             object_path = f"{job['id']}/final.mp4"
             if ceo:
