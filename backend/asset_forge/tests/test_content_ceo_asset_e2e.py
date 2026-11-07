@@ -523,10 +523,13 @@ def test_unrelated_video_preserves_existing_source_and_output_contract(offline, 
         dest.write_bytes(b"base")
     monkeypatch.setattr(final_render, "_download_url", download)
     monkeypatch.setattr(final_render, "_duration", lambda _: 1.0)
-    def render(args, **kwargs):
-        assert "-stream_loop" in args
-        Path(args[-1]).write_bytes(b"ordinary-render")
-    monkeypatch.setattr(final_render.subprocess, "run", render)
+    def render(base_video, narration, script, output, *, duration_policy):
+        assert base_video.read_bytes() == b"base"
+        assert narration.read_bytes() == b"audio"
+        assert script == job["script"] and duration_policy == "voiceover"
+        output.write_bytes(b"ordinary-render")
+        return {"status": "PASS"}
+    monkeypatch.setattr(final_render, "render_local_video", render)
     monkeypatch.setattr(final_render, "_storage_upload", lambda bucket, path, source, mime: calls.append(path))
     monkeypatch.setattr(final_render, "_supabase_request", lambda *a, **k: job.update(k["body"]))
     assert final_render._process_claimed_render(deepcopy(job)) is True
