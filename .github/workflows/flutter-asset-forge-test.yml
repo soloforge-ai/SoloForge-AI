@@ -52,6 +52,24 @@ jobs:
       - name: Run Flutter tests
         run: flutter test
 
+      - name: Reclaim disposable runner space before APK build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = hosted
+          df -h "$GITHUB_WORKSPACE"
+          # These preinstalled tools are unrelated to this Android build.
+          # Keep Android SDK/NDK, Java, Flutter, pub and Gradle dependencies intact.
+          for disposable in /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$disposable" ]; then
+              sudo du -sh "$disposable"
+              sudo rm -rf -- "$disposable"
+            fi
+          done
+          # Tests have finished; these generated asset copies are not APK inputs.
+          rm -rf -- build/test_cache build/unit_test_assets
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Build Android release APK
         run: flutter build apk --release --dart-define=ASSET_FORGE_API_URL=https://soloforge-asset-forge.onrender.com
 
