@@ -33,8 +33,10 @@ jobs:
           graphify --version
 
       - name: Build local code knowledge graph
+        id: extract
         run: |
-          graphify extract . --code-only --timing
+          set -o pipefail
+          graphify extract . --code-only --timing 2>&1 | tee "$RUNNER_TEMP/graphify-extract.log"
           test -f graphify-out/graph.json
 
       - name: Export call-flow visualization
@@ -46,9 +48,59 @@ jobs:
           find graphify-out -maxdepth 2 -type f -print | sort
 
       - name: Upload Graphify architecture artifact
+        id: upload
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: soloforge-graphify-architecture
           path: graphify-out/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
+
+      - name: Summarize Graphify evidence
+        if: always()
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXTRACTION_RESULT: ${{ steps.extract.outcome }}
+          UPLOAD_RESULT: ${{ steps.upload.outcome }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import importlib.metadata
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          checkout = subprocess.run(
+              ['git', 'rev-parse', 'HEAD'], capture_output=True, text=True
+          ).stdout.strip() or 'UNKNOWN'
+          try:
+              version = importlib.metadata.version('graphifyy')
+          except importlib.metadata.PackageNotFoundError:
+              version = 'NOT AVAILABLE'
+          graph = Path('graphify-out/graph.json')
+          data = json.loads(graph.read_bytes()) if graph.is_file() else {}
+          nodes = data.get('nodes')
+          edges = data.get('edges', data.get('links'))
+          log = Path(os.environ['RUNNER_TEMP']) / 'graphify-extract.log'
+          warnings = [line for line in log.read_text(errors='replace').splitlines()
+                      if 'warning:' in line.lower()] if log.is_file() else []
+          expected = 'eligible after successful prior steps' if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch' else 'skipped'
+          lines = [
+              '## Graphify extraction evidence (not architecture compliance)',
+              f"- Run: {os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}; attempt {os.environ['GITHUB_RUN_ATTEMPT']}",
+              f"- PR HEAD: {os.environ.get('PR_HEAD_SHA') or 'N/A'}; checkout: {checkout}",
+              f'- Graphify version: {version}',
+              f"- Extraction/file-check step: {os.environ['EXTRACTION_RESULT']}; graph.json exists: {graph.is_file()}",
+              f"- Nodes: {len(nodes) if isinstance(nodes, (list, dict)) else 'N/A'}; edges: {len(edges) if isinstance(edges, (list, dict)) else 'N/A'}",
+              f"- graph.json bytes: {graph.stat().st_size if graph.is_file() else 'N/A'}; SHA-256: {hashlib.sha256(graph.read_bytes()).hexdigest() if graph.is_file() else 'N/A'}",
+              f"- Upload policy: manual-only, 3 days; expected: {expected}; actual: {os.environ['UPLOAD_RESULT']}",
+              '- Coverage warnings (includes missing SQL parser when reported; absence does not prove complete coverage):',
+              '```text',
+              *(warnings or ['No warning lines recorded; inspect extraction logs for coverage limitations.']),
+              '```',
+          ]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('\n'.join(lines) + '\n')
+          PY
