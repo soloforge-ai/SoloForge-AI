@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = hosted
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           df -h "$GITHUB_WORKSPACE"
           # These preinstalled tools are unrelated to this Android build.
           # Keep Android SDK/NDK, Java, Flutter, pub and Gradle dependencies intact.
