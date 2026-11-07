@@ -146,19 +146,26 @@ class JobQueuePresentation {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onSignOut});
+  const HomePage({super.key, this.onSignOut, this.contentJobService, this.pollinationsSessionService});
 
   final Future<void> Function()? onSignOut;
+  final ContentJobService? contentJobService;
+  final PollinationsSessionService? pollinationsSessionService;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  final ContentJobService _contentJobService = ContentJobService();
-  final PollinationsSessionService _pollinationsSession =
-      PollinationsSessionService();
+  late final ContentJobService _contentJobService;
+  bool _threadsText = true;
+  late final PollinationsSessionService _pollinationsSession;
   final TextEditingController _ideaController = TextEditingController();
+  final TextEditingController _constraintsController = TextEditingController();
+  ContentSpecification? get _selectedSpec => _threadsText ? ContentSpecification(
+    constraints: _constraintsController.text.split('\n').map((line) => line.trim())
+      .where((line) => line.isNotEmpty).toList(),
+  ) : null;
   final TextEditingController _searchController = TextEditingController();
 
   List<ContentJob> _allJobs = const [];
@@ -179,6 +186,8 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _contentJobService = widget.contentJobService ?? ContentJobService();
+    _pollinationsSession = widget.pollinationsSessionService ?? PollinationsSessionService();
     final restored = takePrawtwanReturn();
     if (restored == null) {
       _loadPollinationsConnection();
@@ -198,6 +207,7 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _pollinationsSession.dispose();
     _ideaController.dispose();
+    _constraintsController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -301,7 +311,8 @@ class _HomePageState extends State<HomePage> {
       _ideaAnalysis = null;
     });
     try {
-      final analysis = await _contentJobService.analyzeIdea(idea);
+      final analysis = await _contentJobService.analyzeIdea(idea,
+        contentSpec: _selectedSpec);
       if (!mounted) return;
       setState(() => _ideaAnalysis = analysis);
     } catch (error) {
@@ -327,6 +338,7 @@ class _HomePageState extends State<HomePage> {
       final job = await _contentJobService.createFromIdea(
         idea: _ideaController.text.trim(),
         recommendationId: recommendation.id,
+        contentSpec: _selectedSpec,
         generateNow: generateNow,
       );
       if (!mounted) return;
@@ -429,7 +441,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _openJob(ContentJob job) async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ContentJobPage(job: job)),
+      MaterialPageRoute(builder: (_) => ContentJobPage(job: job, service: _contentJobService)),
     );
     if (mounted) {
       await _loadJobs();
@@ -588,9 +600,16 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 10),
             _IdeaComposerCard(
               controller: _ideaController,
+              constraintsController: _constraintsController,
               busy: _ideaBusy,
               analysis: _ideaAnalysis,
               error: _ideaError,
+              threadsText: _threadsText,
+              onThreadsTextChanged: (value) => setState(() {
+                _threadsText = value;
+                _ideaAnalysis = null;
+                _ideaError = null;
+              }),
               onAnalyze: _analyzeIdea,
               onGenerate: (recommendation) => _createIdeaJob(
                 recommendation,
@@ -881,21 +900,27 @@ class _PollinationsConnectionCard extends StatelessWidget {
 class _IdeaComposerCard extends StatelessWidget {
   const _IdeaComposerCard({
     required this.controller,
+    required this.constraintsController,
     required this.busy,
     required this.analysis,
     required this.error,
     required this.onAnalyze,
     required this.onGenerate,
     required this.onSave,
+    required this.threadsText,
+    required this.onThreadsTextChanged,
   });
 
   final TextEditingController controller;
+  final TextEditingController constraintsController;
   final bool busy;
   final IdeaAnalysis? analysis;
   final String? error;
   final VoidCallback onAnalyze;
   final ValueChanged<IdeaRecommendation> onGenerate;
   final ValueChanged<IdeaRecommendation> onSave;
+  final bool threadsText;
+  final ValueChanged<bool> onThreadsTextChanged;
 
   String _priorityLabel(String decision) {
     switch (decision) {
@@ -944,7 +969,24 @@ class _IdeaComposerCard extends StatelessWidget {
               style: TextStyle(color: AshColors.smokeSilver),
             ),
             const SizedBox(height: 12),
+            SwitchListTile(
+              key: const Key('threads-text-settings'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Threads · @aiaize · Text Only · 5 connected posts'),
+              subtitle: const Text('Use these explicit settings. Turn off for existing format recommendations.'),
+              value: threadsText,
+              onChanged: busy ? null : onThreadsTextChanged,
+            ),
+            if (threadsText) ...[
+              TextField(key: const Key('content-constraints'),
+                controller: constraintsController, enabled: !busy, maxLines: 3, minLines: 1,
+                decoration: const InputDecoration(
+                  labelText: 'Content constraints (optional, one per line)',
+                )),
+              const SizedBox(height: 12),
+            ],
             TextField(
+              key: const Key('content-idea'),
               controller: controller,
               enabled: !busy,
               minLines: 2,

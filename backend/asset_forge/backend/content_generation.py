@@ -18,8 +18,20 @@ from typing import Any
 
 from backend.performance_feedback import feedback_for_candidate
 from backend.shared_supabase import supabase_request as _supabase_request
+from backend.content_spec import ContentSpec, TextSequence, draft_revision
 
 GENERATOR_VERSION = "content_gen_v0.5_revenue_voice"
+
+SEQUENCE_PROMPT = """Create one coherent Thai Threads text sequence for @aiaize.
+The authoritative content_spec takes precedence over format recommendations.
+Return ONLY JSON: {"posts":[{"position":1,"text":"..."}, ...]}.
+Exactly five nonempty posts, ordered 1 through 5, each at most 500 characters.
+Develop the same idea across opening → development → conclusion. Each post must
+build on the preceding post, not be an unrelated caption. Respect all supplied
+content_constraints. No images, video, scheduling or publishing instructions.
+Do not invent evidence, personal experience, income claims or product facts.
+Return posts only; never return settings, revisions, authorization or routing.
+"""
 
 VOICE_PROFILE_PATH = (
     Path(__file__).resolve().parent
@@ -227,7 +239,14 @@ def _send_telegram(text: str) -> None:
         print("content_worker_telegram_error", {"exception_type": type(exc).__name__})
 
 
-def _extract_json(text: str) -> dict[str, Any]:
+def _extract_json(text: str, content_spec: ContentSpec | None = None) -> dict[str, Any]:
+    if content_spec is not None:
+        # A sequence must be complete JSON, not a salvaged partial response.
+        ContentSpec.model_validate(content_spec)
+        value = json.loads(text)
+        if not isinstance(value, dict):
+            raise ValueError("Model JSON must be an object")
+        return TextSequence.model_validate({"posts": value.get("posts")}).model_dump()
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.replace("```json", "", 1).replace("```", "").strip()
@@ -259,6 +278,8 @@ def _call_provider(
     content_package: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, str] | None:
     require_generation_execution()
+    context = content_package or {}
+    spec = ContentSpec.model_validate(context["content_spec"]) if "content_spec" in context else None
     for provider, key_env, model_env, default_model, endpoint in PROVIDERS:
         api_key = os.getenv(key_env, "").strip()
         if not api_key:
@@ -303,7 +324,7 @@ def _call_provider(
         payload = {
             "model": model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": SEQUENCE_PROMPT if spec else SYSTEM_PROMPT},
                 {
                     "role": "user",
                     "content": (
@@ -316,6 +337,11 @@ def _call_provider(
             "temperature": 0.35,
             "max_tokens": 1600,
         }
+        if spec:
+            payload["messages"][1]["content"] = (
+                f"IDEA:\n{idea}\n\nAUTHORITATIVE content_spec:\n"
+                + json.dumps(spec.model_dump(), ensure_ascii=False)
+            )
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -329,12 +355,12 @@ def _call_provider(
             headers=headers,
             method="POST",
         )
-        for attempt in range(1, PROVIDER_MAX_ATTEMPTS + 1):
+        for attempt in range(1, (1 if spec else PROVIDER_MAX_ATTEMPTS) + 1):
             try:
                 with urllib.request.urlopen(req, timeout=60) as response:
                     body = json.loads(response.read().decode("utf-8"))
                 content = body["choices"][0]["message"]["content"]
-                return _extract_json(content), provider, model
+                return (_extract_json(content, spec) if spec else _extract_json(content)), provider, model
             except urllib.error.HTTPError as exc:
                 transient = exc.code in TRANSIENT_PROVIDER_HTTP_STATUSES
                 print("content_provider_error", {
@@ -345,6 +371,8 @@ def _call_provider(
                     "max_attempts": PROVIDER_MAX_ATTEMPTS,
                     "transient": transient,
                 })
+                if spec:
+                    raise NonRetryableGenerationError("Text sequence provider failed; no automatic retry") from exc
                 if not transient or attempt >= PROVIDER_MAX_ATTEMPTS:
                     break
                 delay = PROVIDER_BACKOFF_SECONDS[
@@ -358,6 +386,8 @@ def _call_provider(
                 })
                 time.sleep(delay)
             except Exception as exc:
+                if spec:
+                    raise NonRetryableGenerationError("Text sequence generation failed; no automatic retry") from exc
                 print("content_provider_error", {
                     "provider": provider,
                     "exception_type": type(exc).__name__,
@@ -407,6 +437,24 @@ def _finish_job(job: dict[str, Any], package: dict[str, Any],
                 provider: str, model: str) -> None:
     job_id = urllib.parse.quote(str(job["id"]), safe="")
     existing_package = dict(job.get("content_package") or {})
+    if "content_spec" in existing_package:
+        ContentSpec.model_validate(existing_package["content_spec"])
+        posts = TextSequence.model_validate({"posts": package.get("posts")}).model_dump()["posts"]
+        merged = {**existing_package, "posts": posts,
+                  "draft_revision": draft_revision(existing_package) + 1}
+        previous = urllib.parse.quote(json.dumps(existing_package, separators=(",", ":")), safe="")
+        now = datetime.now(timezone.utc).isoformat()
+        rows = _supabase_request(
+            "PATCH", f"content_jobs?id=eq.{job_id}&status=eq.GENERATING&content_package=eq.{previous}",
+            body={"status": "READY_FOR_REVIEW", "content_package": merged,
+                  "qa_status": "PENDING", "generator_provider": provider,
+                  "generator_model": model, "generator_version": GENERATOR_VERSION,
+                  "generated_at": now, "updated_at": now, "error_message": None},
+            prefer="return=representation",
+        ) or []
+        if not rows:
+            raise NonRetryableGenerationError("Draft changed before generation completed")
+        return
     merged_package = {**existing_package, **package}
     _supabase_request(
         "PATCH",
@@ -435,15 +483,22 @@ def _finish_job(job: dict[str, Any], package: dict[str, Any],
 def _fail_job(job: dict[str, Any], exc: Exception) -> None:
     job_id = urllib.parse.quote(str(job["id"]), safe="")
     retry_count = int(job.get("retry_count") or 0) + 1
-    retryable = not isinstance(exc, NonRetryableGenerationError)
+    package = dict(job.get("content_package") or {})
+    sequence = "content_spec" in package
+    retryable = not sequence and not isinstance(exc, NonRetryableGenerationError)
     status = "SELECTED" if retryable and retry_count <= 2 else "GENERATION_FAILED"
+    path = f"content_jobs?id=eq.{job_id}"
+    if sequence:
+        previous = urllib.parse.quote(json.dumps(package, separators=(",", ":")), safe="")
+        path += f"&status=eq.GENERATING&content_package=eq.{previous}"
     _supabase_request(
         "PATCH",
-        f"content_jobs?id=eq.{job_id}",
+        path,
         body={
             "status": status,
             "retry_count": retry_count,
-            "error_message": f"{type(exc).__name__}: {str(exc)[:500]}",
+            "error_message": ("Text sequence generation failed; previous draft preserved."
+                              if sequence else f"{type(exc).__name__}: {str(exc)[:500]}"),
         },
     )
 
@@ -467,6 +522,14 @@ def _process_claimed_job(job: dict[str, Any]) -> bool:
     idea_id = _job_reference(job)
     try:
         package_context = dict(job.get("content_package") or {})
+        if "content_spec" in package_context:
+            ContentSpec.model_validate(package_context["content_spec"])
+            result = _call_provider(str(job.get("idea") or ""), package_context)
+            if result is None:
+                raise NonRetryableGenerationError("No text generation provider succeeded")
+            package, provider, model = result
+            _finish_job(job, package, provider, model)
+            return True
         targets = package_context.get("target_platforms") or []
         platform = (
             str(targets[0]).lower()

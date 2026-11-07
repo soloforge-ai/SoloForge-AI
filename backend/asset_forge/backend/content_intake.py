@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from backend.content_spec import ContentSpec
+
 MINIBOSS_SCORE_VERSION = "miniboss_v0_rule_boundaryfix1_feedback1"
 RECOMMENDER_VERSION = "format_recommender_v0.2"
 
@@ -100,7 +102,24 @@ def score_idea(idea: str) -> dict[str, object]:
     }
 
 
-def recommend_formats(idea: str) -> dict[str, Any]:
+def recommend_formats(idea: str, content_spec: ContentSpec | None = None) -> dict[str, Any]:
+    if content_spec is not None:
+        spec = ContentSpec.model_validate(content_spec).model_dump()
+        return {
+            "idea": idea.strip(),
+            "recommender_version": RECOMMENDER_VERSION,
+            "recommended_format": "text_sequence",
+            "content_spec": spec,
+            "options": [{
+                "id": "text_sequence", "title": "5 Connected Threads Posts",
+                "rank": 1, "fit_score": 100, "recommended": True,
+                "platforms": ["threads"], "goal": "education", "needs_video": False,
+                "hook_direction": "Opening → development → conclusion in five connected posts",
+                "production_difficulty": "LOW",
+                "reason": "Explicit content settings selected by the user",
+            }],
+            "miniboss": score_idea(idea),
+        }
     text = _normalize(idea)
     demo_signal = _has_any(
         text,

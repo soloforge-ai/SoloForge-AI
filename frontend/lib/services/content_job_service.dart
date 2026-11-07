@@ -338,12 +338,12 @@ class ContentJobService {
   }
 
 
-  Future<IdeaAnalysis> analyzeIdea(String idea) async {
+  Future<IdeaAnalysis> analyzeIdea(String idea, {ContentSpecification? contentSpec}) async {
     final response = await _client
         .post(
           Uri.parse('$_baseUrl/v1/content-jobs/idea/analyze'),
           headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode({'idea': idea}),
+          body: jsonEncode({'idea': idea, if (contentSpec != null) 'content_spec': contentSpec.toJson()}),
         )
         .timeout(const Duration(seconds: 20));
 
@@ -361,7 +361,8 @@ class ContentJobService {
 
   Future<ContentJob> createFromIdea({
     required String idea,
-    required String recommendationId,
+    String? recommendationId,
+    ContentSpecification? contentSpec,
     required bool generateNow,
   }) async {
     final response = await _client
@@ -370,7 +371,8 @@ class ContentJobService {
           headers: await _headers(json: true),
           body: jsonEncode({
             'idea': idea,
-            'recommendation_id': recommendationId,
+            if (recommendationId != null) 'recommendation_id': recommendationId,
+            if (contentSpec != null) 'content_spec': contentSpec.toJson(),
             'action': generateNow ? 'generate' : 'save',
           }),
         )
@@ -608,6 +610,28 @@ class ContentJobService {
         )
         .timeout(const Duration(seconds: 30));
 
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwFor(response, 'Save draft');
+    }
+    return _decodeJob(response);
+  }
+
+  Future<ContentJob> updateSequenceDraft(String id, {
+    required List<ContentPost> posts,
+    required int expectedRevision,
+  }) async {
+    final validated = ContentPost.parseSequence(posts.map((post) => post.toJson()).toList());
+    final response = await _client.patch(
+      Uri.parse('$_baseUrl/v1/content-jobs/$id/draft'),
+      headers: await _headers(json: true),
+      body: jsonEncode({
+        'posts': validated.map((post) => post.toJson()).toList(),
+        'expected_revision': expectedRevision,
+      }),
+    ).timeout(const Duration(seconds: 30));
+    if (response.statusCode == 409) {
+      throw Exception('Draft changed elsewhere. Your edits are kept. Reload to review the latest draft.');
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwFor(response, 'Save draft');
     }

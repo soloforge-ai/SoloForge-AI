@@ -80,6 +80,11 @@ class _ContentJobPageState extends State<ContentJobPage> {
   late final TextEditingController _visualPrompt;
   late final TextEditingController _motionPrompt;
   late final TextEditingController _productUrl;
+  late final List<TextEditingController> _posts;
+  bool _sequenceLoading = false;
+  bool _sequenceLoaded = false;
+  bool _syncingPosts = false;
+  bool _allowSequencePop = false;
 
   bool _busy = false;
   bool _editing = false;
@@ -105,8 +110,20 @@ class _ContentJobPageState extends State<ContentJobPage> {
     _visualPrompt = TextEditingController(text: _job.visualPrompt ?? '');
     _motionPrompt = TextEditingController(text: _job.motionPrompt ?? '');
     _productUrl = TextEditingController(text: _initialProductUrl(_job));
-    _loadFeedback();
-    _loadAssetPreview();
+    _posts = List.generate(5, (index) => TextEditingController(
+      text: _job.posts.isEmpty ? '' : _job.posts[index].text,
+    ));
+    for (final controller in _posts) {
+      controller.addListener(() {
+        if (mounted && !_syncingPosts && _job.isTextSequence) setState(() {});
+      });
+    }
+    if (_job.isTextSequence) {
+      _reloadSequence();
+    } else {
+      _loadFeedback();
+      _loadAssetPreview();
+    }
   }
 
   bool get _requiresCeoReview =>
@@ -176,6 +193,7 @@ class _ContentJobPageState extends State<ContentJobPage> {
     _visualPrompt.dispose();
     _motionPrompt.dispose();
     _productUrl.dispose();
+    for (final controller in _posts) { controller.dispose(); }
     super.dispose();
   }
 
@@ -364,7 +382,142 @@ class _ContentJobPageState extends State<ContentJobPage> {
   }
 
   bool get _canEdit =>
-      _job.status == 'READY_FOR_REVIEW' || _job.status == 'BACKLOG';
+      _job.status == 'READY_FOR_REVIEW' || _job.status == 'BACKLOG' ||
+      (_job.isTextSequence && _job.status == 'GENERATION_FAILED' && _job.posts.length == 5);
+
+  bool get _sequenceDirty => List.generate(5, (index) {
+    final original = _job.posts;
+    return _posts[index].text != (original.isEmpty ? '' : original[index].text);
+  }).any((changed) => changed);
+
+  void _syncPosts(ContentJob job) {
+    _syncingPosts = true;
+    try {
+      final posts = job.posts;
+      for (var index = 0; index < 5; index++) {
+        _posts[index].text = posts.isEmpty ? '' : posts[index].text;
+      }
+    } finally {
+      _syncingPosts = false;
+    }
+  }
+
+  Future<bool> _confirmDiscard() async {
+    if (!_sequenceDirty) return true;
+    return await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Discard unsaved edits?'),
+      content: const Text('Your latest edits have not been saved.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep editing')),
+        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Discard')),
+      ],
+    )) ?? false;
+  }
+
+  Future<void> _reloadSequence() async {
+    if (_busy || _sequenceLoading || !await _confirmDiscard() || !mounted) return;
+    setState(() { _sequenceLoading = true; _error = null; });
+    try {
+      final latest = await _service.getJob(_job.id);
+      if (!latest.isTextSequence || latest.contentSpec == null || latest.draftRevision == null ||
+          (latest.contentPackage.containsKey('posts') && latest.posts.isEmpty)) {
+        throw const FormatException('Draft is incomplete or invalid. Reload or contact support.');
+      }
+      if (!mounted) return;
+      _syncPosts(latest);
+      setState(() { _job = latest; _sequenceLoaded = true; });
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _sequenceLoading = false);
+    }
+  }
+
+  Future<void> _saveSequence() async {
+    if (_busy || !_sequenceLoaded || _sequenceLoading) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final posts = ContentPost.parseSequence(List.generate(5,
+        (index) => {'position': index + 1, 'text': _posts[index].text.trim()}));
+      final revision = _job.draftRevision;
+      if (revision == null) throw const FormatException('Reload the draft before saving.');
+      final saved = await _service.updateSequenceDraft(_job.id,
+        posts: posts, expectedRevision: revision);
+      if (!saved.isTextSequence || saved.contentSpec == null || saved.posts.length != 5 ||
+          saved.draftRevision != revision + 1) {
+        throw const FormatException('Could not verify the saved draft. Your edits are kept; reload to check.');
+      }
+      if (!mounted) return;
+      _syncPosts(saved);
+      setState(() => _job = saved);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Draft saved')));
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copyPost(int index) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: _posts[index].text));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Post ${index + 1} copied')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not copy post. Please retry.')));
+    }
+  }
+
+  Widget _buildSequencePage() => PopScope(
+    canPop: _allowSequencePop || (!_sequenceDirty && !_busy && !_sequenceLoading),
+    onPopInvokedWithResult: (didPop, _) async {
+      if (didPop || _busy || _sequenceLoading) return;
+      if (!await _confirmDiscard() || !mounted) return;
+      setState(() => _allowSequencePop = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).pop();
+      });
+    },
+    child: Scaffold(
+      appBar: AppBar(title: const Text('Threads draft'), actions: [
+        IconButton(key: const Key('reload-sequence'), tooltip: 'Reload draft',
+          onPressed: _busy || _sequenceLoading ? null : _reloadSequence,
+          icon: const Icon(Icons.refresh)),
+      ]),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('Threads · @aiaize · Text Only · 5 connected posts'),
+        Text(_job.idea),
+        Text('Status: ${_job.status}'),
+        if (_sequenceDirty) const Text('Unsaved changes'),
+        if (_sequenceLoading || _busy) const LinearProgressIndicator(),
+        if (_error != null) Text(_error!, key: const Key('sequence-error'),
+          style: const TextStyle(color: AshColors.mutedRose)),
+        if (_job.status == 'GENERATION_FAILED')
+          const Text('Generation failed. Your previous draft is preserved.'),
+        if (_job.posts.isEmpty && _sequenceLoaded)
+          const Text('No generated sequence yet. Real generation is currently locked.'),
+        for (var index = 0; index < 5; index++) Card(child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Post ${index + 1} of 5'),
+            TextField(key: Key('post-editor-${index + 1}'), controller: _posts[index],
+              enabled: _sequenceLoaded && _canEdit && !_busy && !_sequenceLoading,
+              minLines: 2, maxLines: null,
+              decoration: InputDecoration(labelText: 'Post ${index + 1} text',
+                helperText: '${_posts[index].text.runes.length}/500 characters')),
+            OutlinedButton.icon(key: Key('copy-post-${index + 1}'),
+              onPressed: !_sequenceLoaded || _sequenceLoading || _posts[index].text.trim().isEmpty
+                ? null : () => _copyPost(index),
+              icon: const Icon(Icons.copy), label: Text('Copy post ${index + 1}')),
+          ]),
+        )),
+        if (_canEdit) FilledButton.icon(key: const Key('save-sequence'),
+          onPressed: !_sequenceLoaded || _busy || _sequenceLoading || !_sequenceDirty ? null : _saveSequence,
+          icon: const Icon(Icons.save_outlined), label: const Text('Save Draft')),
+      ]),
+    ),
+  );
 
   ContentQualityReview get _qualityReview =>
       ContentQualityReview.fromJob(_job);
@@ -390,6 +543,7 @@ class _ContentJobPageState extends State<ContentJobPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_job.isTextSequence) return _buildSequencePage();
     return PopScope(
       onPopInvokedWithResult: (_, _) {},
       child: Scaffold(
