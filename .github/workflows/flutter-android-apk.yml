@@ -1,13 +1,6 @@
 name: Build SoloForge Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - feature/asset-forge-mvp
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/flutter-android-apk.yml'
   workflow_dispatch:
 
 jobs:

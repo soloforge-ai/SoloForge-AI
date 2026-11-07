@@ -32,6 +32,7 @@ jobs:
           cache: true
 
       - name: Set up Java
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -53,6 +54,7 @@ jobs:
         run: flutter test
 
       - name: Reclaim disposable runner space before APK build
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -71,12 +73,14 @@ jobs:
           df -h "$GITHUB_WORKSPACE"
 
       - name: Build Android release APK
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: flutter build apk --release --dart-define=ASSET_FORGE_API_URL=https://soloforge-asset-forge.onrender.com
 
       - name: Upload Android release APK
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@v4
         with:
           name: soloforge-owner-gate-candidate-apk
           path: frontend/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
