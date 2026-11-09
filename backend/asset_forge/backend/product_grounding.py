@@ -192,3 +192,18 @@ def _host_is_allowed(host: str) -> bool:
         if normalized == bare or normalized.endswith(suffix):
             return True
     return False
+
+
+def validate_local_product(canonical_title: str, claims: list[str], facts: list[dict]) -> dict:
+    """Owner-attested facts only; this is not independent fact verification."""
+    if not canonical_title.strip() or not claims or len(claims) > 3:
+        raise ProductGroundingError("Product title and one to three claims required")
+    supported = {fact["text"] for fact in facts if fact.get("evidence", "").strip()}
+    if any(claim not in supported for claim in claims):
+        raise ProductGroundingError("Unsupported marketing claim")
+    if len(" · ".join(claims)) > 180:
+        raise ProductGroundingError("Shorten claims to fit the approved scene")
+    return normalize_product_grounding({"product_grounding": {
+        "canonical_title": canonical_title.strip(), "source": "owner_local_fixture",
+        "identity_status": "OWNER_ATTESTED", "image_urls": [],
+    }})

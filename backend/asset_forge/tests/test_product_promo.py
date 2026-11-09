@@ -1,0 +1,316 @@
+"""Offline Content Job vertical slice. Real Owner V2 validation and FFmpeg;
+only session RPC, job persistence and approved local fixtures are faked.
+"""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import hashlib
+from io import BytesIO
+import json
+import math
+import struct
+from pathlib import Path
+import socket
+import subprocess
+import threading
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+import wave
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+import pytest
+
+from backend import content_jobs_api as api, product_promo as promo, final_render, owner_v2, publishing_api
+
+OWNER = '11111111-1111-4111-8111-111111111111'
+OTHER = '22222222-2222-4222-8222-222222222222'
+TOKEN = 'Bearer sf_owner_v2_' + 'a'*43
+
+
+def picture():
+    image = Image.new('RGB', (800, 600), 'white')
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((2, 2, 797, 597), outline='red', width=12)
+    draw.rounded_rectangle((240, 80, 560, 520), radius=25, fill='#2574c8')
+    draw.rectangle((320, 20, 480, 90), fill='#222222')
+    out = BytesIO(); image.save(out, format='PNG')
+    return out.getvalue()
+
+
+def brief():
+    return {'canonical_title': 'ขวดน้ำตัวอย่าง', 'hook': 'ขวดน้ำสำหรับทุกวัน',
+            'claims': ['ความจุ 500 มล.'], 'facts': [{'text': 'ความจุ 500 มล.', 'evidence': 'Owner-checked fixture label'}],
+            'cta': 'ดูรายละเอียดสินค้า', 'image_base64': base64.b64encode(picture()).decode()}
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    def forbidden(*a, **k):
+        raise AssertionError('Network/provider/publishing forbidden')
+    monkeypatch.setattr(socket.socket, 'connect', forbidden)
+    monkeypatch.setattr(socket, 'create_connection', forbidden)
+    from backend import content_generation, asset_provider, audio_generation, publora_publishing
+    for module, name in [(content_generation, '_call_provider'), (asset_provider, 'generate_asset'),
+                         (publora_publishing, '_publora_request')]:
+        monkeypatch.setattr(module, name, forbidden)
+    monkeypatch.setattr(api, 'process_selected_job', forbidden)
+    monkeypatch.setattr(api, 'process_video_asset_job', forbidden)
+    monkeypatch.setenv('OWNER_V2_AUTH_ENABLED', 'true')
+    monkeypatch.setenv('SOLOFORGE_PROMO_LOCAL_ROOT', str(tmp_path/'media'))
+    session = {'owner_id': OWNER, 'primary_email': 'owner@example.test', 'status': 'active'}
+    def rpc(name, body):
+        assert name == 'session_identity'
+        return deepcopy(session) if body['p_session_hash'] == owner_v2.digest(TOKEN[7:]) and session['status']=='active' else None
+    real_owner = owner_v2.OwnerV2(call=rpc)
+    monkeypatch.setattr(promo, 'OwnerV2', lambda: real_owner)
+    rows = {}; lock = threading.Lock()
+    def request(method, path, body=None, **kwargs):
+        with lock:
+            query = parse_qs(urlsplit(path).query)
+            if method == 'POST':
+                rows[body['id']] = deepcopy(body)
+                return [deepcopy(body)]
+            if 'id' not in query:
+                principal = query.get('content_package->>local_owner_id', ['eq.'])[0][3:]
+                return [deepcopy(row) for row in rows.values() if row['content_package'].get('local_owner_id') == principal]
+            job_id = query['id'][0][3:]
+            job = rows.get(job_id)
+            if not job: return []
+            if method == 'GET': return [deepcopy(job)]
+            assert method == 'PATCH'
+            expected = json.loads(query['content_package'][0][3:])
+            if job['content_package'] != expected or query['status'][0][3:] != job['status']:
+                return []
+            job.update(deepcopy(body))
+            return [deepcopy(job)]
+    monkeypatch.setattr(api, '_supabase_request', request)
+    monkeypatch.setattr(publishing_api, '_supabase_request', request)
+    app = FastAPI(); app.include_router(api.router)
+    with TestClient(app) as client:
+        client.headers['Authorization'] = TOKEN
+        yield client, rows, session, tmp_path
+
+
+def create(setup, payload=None):
+    client = setup[0]
+    response = client.post('/v1/content-jobs/local-promo', json=payload or brief())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def path(job, action=''):
+    return '/v1/content-jobs/'+job['id']+'/local-promo'+action
+
+
+def approve_story(setup, job):
+    p = job['content_package']['local_promo']
+    r = setup[0].post(path(job, '/storyboard-review'), json={
+        'revision': p['brief']['revision'], 'sha256': p['snapshot_sha256'], 'approved': True})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_complete_silent_vertical_slice(setup):
+    client, rows, session, root = setup
+    job = create(setup)
+    p = job['content_package']['local_promo']
+    assert [(s['start'], s['end']) for s in p['storyboard']['scenes']] == [(0,3),(3,11),(11,15)]
+    assert p['brief']['source_sha256'] == hashlib.sha256(picture()).hexdigest()
+    assert client.get(path(job, '/original')).content == picture()
+    assert len(client.get('/v1/content-jobs/local-promo/jobs').json()['items']) == 1
+    assert client.post(path(job, '/render')).status_code == 409
+    approve_story(setup, job)
+    rendered = client.post(path(job, '/render'))
+    assert rendered.status_code == 200, rendered.text
+    job = rendered.json(); p = job['content_package']['local_promo']
+    assert job['status'] == 'READY_FOR_REVIEW'
+    assert p['qa']['provider_calls'] == p['qa']['publishing_calls'] == 0
+    assert client.get(path(job, '/video?export=true')).status_code == 409
+    preview = client.get(path(job, '/video')); assert preview.status_code == 200
+    digest = hashlib.sha256(preview.content).hexdigest()
+    assert digest == p['output_sha256'] == preview.headers['x-content-sha256']
+    review = {'revision': 1, 'sha256': digest, 'approved': True}
+    assert client.post(path(job, '/review'), json={**review, 'sha256':'0'*64}).status_code == 409
+    assert client.post(path(job, '/review'), json=review).status_code == 200
+    export = client.get(path(job, '/video?export=true')); assert export.content == preview.content
+    proof = root/'reviewed-product-promo.mp4'; proof.write_bytes(export.content)
+    video = final_render._probe_media(proof, 'video')
+    assert (video['width'],video['height'],video['codec_name'],video['pix_fmt']) == (1080,1920,'h264','yuv420p')
+    assert abs(video['duration_sec']-15) <= 1/30
+    # Real sampled frames: full red product perimeter remains present; copy and brand are visible.
+    frames = []
+    for second in (1, 5, 12):
+        frame = root/f'frame-{second}.png'
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(second),'-i',str(proof),
+                        '-frames:v','1','-threads','1',str(frame)],check=True,capture_output=True)
+        im = Image.open(frame).convert('RGB'); frames.append(im.tobytes())
+        red = [(x,y) for y in range(400,1500,4) for x in range(1080) if (lambda c:c[0]>150 and c[1]<100 and c[2]<100)(im.getpixel((x,y)))]
+        assert red and min(x for x,y in red)>20 and max(x for x,y in red)<1060
+        assert im.crop((650,1820,1070,1900)).convert('L').getextrema()[1] > 100
+        assert im.crop((100,1500,980,1800)).convert('L').getextrema()[1] > 100
+    assert frames[0] != frames[1] != frames[2]
+    # Idempotent same-revision render preserves the approved artifact.
+    assert client.post(path(job,'/render')).json()['content_package']['local_promo']['artifact'] == p['artifact']
+    assert client.get(path(job,'/video?export=true')).content == export.content
+    media = root/'media'/OWNER/job['id']
+    assert (media/p['original']).read_bytes() == picture()
+    assert client.post(path(job,'/review'),json={**review,'approved':False}).status_code == 200
+    assert client.get(path(job,'/video?export=true')).status_code == 409
+    # Changed claims produce a new revision; old media survive but cannot export.
+    updated = client.put(path(job),json={**brief(),'expected_revision':1,'hook':'รายละเอียดขวดน้ำ'})
+    assert updated.status_code == 200
+    assert client.get(path(job,'/video?export=true')).status_code == 409
+    assert (media/p['artifact']).read_bytes() == export.content
+
+
+def test_owner_claims_and_revision_boundaries(setup):
+    client, rows, session, _ = setup
+    bad = brief(); bad['claims'] = ['invented claim']
+    assert client.post('/v1/content-jobs/local-promo',json=bad).status_code == 422
+    bad = brief(); bad['image_base64'] = base64.b64encode(b'corrupt').decode()
+    assert client.post('/v1/content-jobs/local-promo',json=bad).status_code == 422
+    job = create(setup)
+    assert client.put(path(job),json=brief()).status_code == 409
+    session['owner_id'] = OTHER
+    assert client.get(path(job)).status_code == 404
+    session['status'] = 'revoked'
+    assert client.get(path(job)).status_code == 401
+    session.update(owner_id=OWNER,status='active')
+    assert client.get(path(job),headers={'Authorization':'Bearer invalid'}).status_code == 401
+    # Legacy routes cannot operate on or publish a local promo row.
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException): api._get_row(job['id'])
+    with pytest.raises(HTTPException): publishing_api._get_job(job['id'])
+
+
+def test_atomic_claim_and_failed_render(setup, monkeypatch):
+    client, rows, _, _ = setup
+    job = approve_story(setup,create(setup))
+    entered = threading.Event(); release = threading.Event(); calls=[]
+    def failed(*a,**k):
+        calls.append(1); entered.set(); assert release.wait(5)
+        raise RuntimeError('disk failure')
+    monkeypatch.setattr(promo,'render_local_video',failed)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(client.post,path(job,'/render'))
+        assert entered.wait(5)
+        assert client.post(path(job,'/render')).status_code == 409
+        release.set(); assert pending.result().status_code == 422
+    assert len(calls)==1
+    assert rows[job['id']]['content_package']['local_promo']['state']=='FAILED'
+    assert client.get(path(job,'/video?export=true')).status_code==409
+
+
+def test_local_audio_and_source_tampering(setup):
+    client, rows, _, root = setup
+    audio = root/'voice.wav'
+    with wave.open(str(audio),'wb') as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+        wav.writeframes(b''.join(struct.pack('<h', int(8000*math.sin(2*math.pi*440*i/16000))) for i in range(16000)))
+    job = create(setup,{**brief(),'audio_base64':base64.b64encode(audio.read_bytes()).decode()})
+    approve_story(setup,job)
+    r=client.post(path(job,'/render')); assert r.status_code==200,r.text
+    p=r.json()['content_package']['local_promo']; assert p['qa']['narration_sha256']
+    preview = client.get(path(job, '/video')); assert preview.status_code == 200
+    audio_video = root/'local-audio-promo.mp4'; audio_video.write_bytes(preview.content)
+    decoded = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(audio_video),
+        '-t', '1', '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-'],
+        check=True, capture_output=True, timeout=30).stdout
+    assert max(abs(v[0]) for v in struct.iter_unpack('<h', decoded)) > 1000
+    media=root/'media'/OWNER/job['id']
+    (media/p['original']).write_bytes(b'corruption')
+    assert client.get(path(job,'/video')).status_code==409
+
+
+def test_long_audio_rejected_and_existing_output_preserved(setup):
+    client, _, _, root=setup
+    audio=root/'long.wav'
+    with wave.open(str(audio),'wb') as wav:
+        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(8000);wav.writeframes(b'\0\0'*128000)
+    job=create(setup,{**brief(),'audio_base64':base64.b64encode(audio.read_bytes()).decode()})
+    approve_story(setup,job)
+    assert client.post(path(job,'/render')).status_code==422
+    assert client.get(path(job,'/video')).status_code==409
+
+
+@pytest.mark.parametrize("mutation", ["copy", "storyboard", "output"])
+def test_tampered_revision_or_artifact_never_exports(setup, monkeypatch, mutation):
+    client, rows, _, root = setup
+    def mock_render(source, audio, script, output, **kw):
+        output.write_bytes(b'offline-render-fixture')
+        return {'output_sha256': promo.sha(output.read_bytes())}
+    monkeypatch.setattr(promo, 'render_local_video', mock_render)
+    job = approve_story(setup, create(setup))
+    r = client.post(path(job, '/render')); assert r.status_code == 200
+    p = r.json()['content_package']['local_promo']
+    review = {'revision':1,'sha256':p['output_sha256'],'approved':True}
+    assert client.post(path(job,'/review'),json=review).status_code == 200
+    if mutation == 'output':
+        (root/'media'/OWNER/job['id']/p['artifact']).write_bytes(b'changed')
+    elif mutation == 'copy':
+        rows[job['id']]['content_package']['local_promo']['brief']['claims'] = ['unsupported replacement']
+    else:
+        rows[job['id']]['content_package']['local_promo']['storyboard']['scenes'][0]['text']='changed'
+    assert client.get(path(job,'/video?export=true')).status_code == 409
+
+
+def test_failed_persistence_never_exposes_artifact(setup, monkeypatch):
+    client, rows, _, _ = setup
+    job=approve_story(setup,create(setup))
+    real_patch=api._patch_job
+    def patch(job_id, body, **kwargs):
+        if body.get('content_package',{}).get('local_promo',{}).get('state')=='READY':
+            raise RuntimeError('offline persistence failure')
+        return real_patch(job_id,body,**kwargs)
+    def render(source,audio,script,output,**kw):
+        output.write_bytes(b'complete-but-not-committed')
+        return {'output_sha256':promo.sha(output.read_bytes())}
+    monkeypatch.setattr(api,'_patch_job',patch)
+    monkeypatch.setattr(promo,'render_local_video',render)
+    assert client.post(path(job,'/render')).status_code==422
+    assert client.get(path(job,'/video')).status_code==409
+
+
+def test_revocation_during_render_prevents_finalization(setup, monkeypatch):
+    client, rows, session, _=setup
+    job=approve_story(setup,create(setup))
+    def render(source,audio,script,output,**kw):
+        output.write_bytes(b'complete')
+        session['status']='revoked'
+        return {'output_sha256':promo.sha(output.read_bytes())}
+    monkeypatch.setattr(promo,'render_local_video',render)
+    assert client.post(path(job,'/render')).status_code==401
+    assert rows[job['id']]['content_package']['local_promo']['state']=='RENDERING'
+    assert client.get(path(job,'/video')).status_code==401
+
+
+def test_corrupt_source_before_render_fails_closed(setup):
+    client, rows, _, root=setup
+    job=approve_story(setup,create(setup))
+    p=job['content_package']['local_promo']
+    (root/'media'/OWNER/job['id']/p['original']).write_bytes(b'corrupt')
+    assert client.post(path(job,'/render')).status_code==422
+    assert client.get(path(job,'/video')).status_code==409
+
+
+def test_unavailable_artifact_returns_actionable_conflict(setup, monkeypatch):
+    client, rows, _, root = setup
+    def mock_render(source, audio, script, output, **kw):
+        output.write_bytes(b'offline-render-fixture')
+        return {'output_sha256': promo.sha(output.read_bytes())}
+    monkeypatch.setattr(promo, 'render_local_video', mock_render)
+    job = approve_story(setup, create(setup))
+    rendered = client.post(path(job, '/render'))
+    assert rendered.status_code == 200
+    artifact_name = rendered.json()['content_package']['local_promo']['artifact']
+    real_read = Path.read_bytes
+    def unavailable(file):
+        if file.name == artifact_name:
+            raise FileNotFoundError('offline unavailable media fixture')
+        return real_read(file)
+    monkeypatch.setattr(Path, 'read_bytes', unavailable)
+    response = client.get(path(job, '/video'))
+    assert response.status_code == 409
+    assert 'unavailable' in response.json()['detail'].lower()

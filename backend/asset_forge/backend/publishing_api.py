@@ -48,7 +48,7 @@ def _get_job(job_id: str) -> dict[str, object]:
         "GET",
         f"content_jobs?id=eq.{encoded}&select={_FIELDS}&limit=1",
     ) or []
-    if not rows or (rows[0].get("content_package") or {}).get("byop_principal"):
+    if not rows or any((rows[0].get("content_package") or {}).get(key) for key in ("byop_principal", "local_promo")):
         raise HTTPException(status_code=404, detail="Content job not found")
     return dict(rows[0])
 

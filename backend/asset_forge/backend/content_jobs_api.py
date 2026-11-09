@@ -7,6 +7,9 @@ import json
 from typing import Literal
 import urllib.parse
 
+from fastapi.responses import Response
+from backend import product_promo as promo
+
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -115,7 +118,7 @@ def _get_row(job_id: str) -> dict[str, object]:
         "GET",
         f"content_jobs?id=eq.{encoded}&select={_FIELDS}&limit=1",
     ) or []
-    if not rows or (rows[0].get("content_package") or {}).get("byop_principal"):
+    if not rows or any((rows[0].get("content_package") or {}).get(key) for key in ("byop_principal", "local_promo")):
         raise HTTPException(status_code=404, detail="Content job not found")
     return dict(rows[0])
 
@@ -273,7 +276,7 @@ def list_content_jobs(
     _require_session(authorization)
     rows = _supabase_request(
         "GET",
-        f"content_jobs?select={_FIELDS}&content_package->>byop_principal=is.null&order=created_at.desc&limit={limit}",
+        f"content_jobs?select={_FIELDS}&content_package->>byop_principal=is.null&content_package->>local_promo=is.null&order=created_at.desc&limit={limit}",
     ) or []
     return {"items": rows}
 
@@ -654,3 +657,57 @@ def regenerate_content_job(
     )
     background_tasks.add_task(process_selected_job, job_id)
     return selected
+
+
+@router.post("/local-promo")
+def create_local_promo(body: promo.PromoBrief, authorization: str | None = Header(default=None)):
+    return promo.prepare(_supabase_request, _patch_job, authorization, body)
+
+
+@router.get("/{job_id}/local-promo")
+def get_local_promo(job_id: str, authorization: str | None = Header(default=None)):
+    return promo.get_job(_supabase_request, authorization, job_id)
+
+
+@router.put("/{job_id}/local-promo")
+def revise_local_promo(job_id: str, body: promo.PromoBrief, authorization: str | None = Header(default=None)):
+    return promo.prepare(_supabase_request, _patch_job, authorization, body, job_id)
+
+
+@router.post("/{job_id}/local-promo/storyboard-review")
+def review_local_storyboard(job_id: str, body: promo.PromoDecision, authorization: str | None = Header(default=None)):
+    return promo.decide(_supabase_request, _patch_job, authorization, job_id, body)
+
+
+@router.post("/{job_id}/local-promo/render")
+def render_local_promo(job_id: str, authorization: str | None = Header(default=None)):
+    return promo.render(_supabase_request, _patch_job, authorization, job_id)
+
+
+@router.post("/{job_id}/local-promo/review")
+def review_local_video(job_id: str, body: promo.PromoDecision, authorization: str | None = Header(default=None)):
+    return promo.decide(_supabase_request, _patch_job, authorization, job_id, body, final=True)
+
+
+@router.get("/{job_id}/local-promo/video")
+def local_promo_video(job_id: str, export: bool = False, authorization: str | None = Header(default=None)):
+    data, digest = promo.artifact(_supabase_request, authorization, job_id, export)
+    return Response(data, media_type="video/mp4", headers={
+        "Cache-Control": "no-store", "X-Content-SHA256": digest,
+        "Content-Disposition": ('attachment' if export else 'inline') + '; filename="product-promo.mp4"',
+    })
+
+
+@router.get("/local-promo/jobs")
+def list_local_promos(authorization: str | None = Header(default=None)):
+    principal = promo.owner(authorization)
+    rows = _supabase_request("GET", "content_jobs?select=" + _FIELDS
+        + "&content_package->>local_owner_id=eq." + principal + "&order=created_at.desc&limit=50") or []
+    return {"items": rows}
+
+
+@router.get("/{job_id}/local-promo/original")
+def local_promo_original(job_id: str, authorization: str | None = Header(default=None)):
+    data, digest = promo.original(_supabase_request, authorization, job_id)
+    return Response(data, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "X-Content-SHA256": digest})
