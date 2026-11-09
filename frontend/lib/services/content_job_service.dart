@@ -305,6 +305,33 @@ class ContentJobService {
   String get _baseUrl =>
       assetForgeApiUrl.trim().replaceFirst(RegExp(r'/$'), '');
 
+  Future<Map<String, dynamic>> promoAction(String suffix, {
+    String method = 'GET', Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/v1/content-jobs/$suffix');
+    final headers = await _headers(json: body != null);
+    final response = switch (method) {
+      'POST' => await _client.post(uri, headers: headers, body: body == null ? null : jsonEncode(body)),
+      'PUT' => await _client.put(uri, headers: headers, body: jsonEncode(body)),
+      _ => await _client.get(uri, headers: headers),
+    };
+    if (response.statusCode != 200) _throwFor(response, 'Local product promo');
+    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+  }
+
+  Future<Uint8List> promoVideo(String jobId, String expectedHash, {bool export = false, bool original = false}) async {
+    final response = await _client.get(
+      Uri.parse('$_baseUrl/v1/content-jobs/$jobId/local-promo/${original ? 'original' : 'video?export=$export'}'),
+      headers: await _headers(),
+    );
+    if (response.statusCode != 200) _throwFor(response, 'Product video');
+    final digest = sha256.convert(response.bodyBytes).toString();
+    if (digest != expectedHash || response.headers['x-content-sha256'] != digest) {
+      throw const FormatException('Video changed. Refresh and review the current artifact.');
+    }
+    return response.bodyBytes;
+  }
+
   Future<Map<String, String>> _headers({bool json = false}) async {
     final headers = await _sessionService.authorizationHeaders();
     if (json) {
