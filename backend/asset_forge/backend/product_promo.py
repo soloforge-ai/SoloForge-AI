@@ -57,6 +57,12 @@ def digest(value: dict) -> str:
     return sha(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode())
 
 
+def require_enabled():
+    """Product Promo is opt-in; absence of an explicit enablement is disabled."""
+    if os.getenv("SOLOFORGE_PRODUCT_PROMO_ENABLED", "").strip().lower() != "true":
+        raise HTTPException(404, "Product Promo unavailable")
+
+
 def owner(authorization):
     try:
         return OwnerV2().authenticate(authorization)["owner_id"]
