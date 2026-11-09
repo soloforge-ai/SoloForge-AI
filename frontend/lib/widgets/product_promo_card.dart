@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -175,10 +174,10 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
           hint: const Text('Resume a saved product promo'),
           items: _saved.map((row) => DropdownMenuItem<String>(value: row['id'] as String,
               child: Text(row['idea'] as String))).toList(),
-          onChanged: _busy ? null : (id) { if (id != null) _run(() async {
+          onChanged: _busy ? null : (id) { if (id != null) { _run(() async {
             _accept(await widget.service.promoAction('$id/local-promo'));
             await _loadOriginal();
-          }); },
+          }); } },
         ),
         for (final entry in [(_title, 'Product name'), (_hook, 'Hook'),
           (_claim, 'Supported claims (one per line, up to 3)'),
