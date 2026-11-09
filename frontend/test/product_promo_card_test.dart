@@ -170,8 +170,11 @@ void main() {
   Future<void> tap(WidgetTester tester, String label) async {
     final finder = find.widgetWithText(OutlinedButton, label);
     await tester.ensureVisible(finder);
-    await tester.tap(finder);
-    await tester.runAsync(() async => Future<void>.delayed(const Duration(milliseconds: 50)));
+    // Start the action outside FakeAsync: preview and sharing await real file I/O.
+    await tester.runAsync(() async {
+      await tester.tap(finder);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
     await tester.pumpAndSettle();
   }
   Future<void> close(WidgetTester tester) async {
