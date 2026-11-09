@@ -44,6 +44,15 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
+      - name: Capture SDK-resolved dependency lockfile
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-resolved-lockfile
+          path: frontend/pubspec.lock
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Regenerate launcher icons
         run: dart run flutter_launcher_icons
 
