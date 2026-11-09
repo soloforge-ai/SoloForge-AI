@@ -187,8 +187,8 @@ void main() {
     for (var attempt = 0; attempt < 100; attempt++) {
       await tester.pump(const Duration(milliseconds: 50));
       // VideoProgressIndicator also contains a LinearProgressIndicator after
-      // successful playback. The always-available picker reflects _busy only.
-      if (enabled(tester, 'Choose original image')) return;
+      // successful playback. Form fields reflect _busy without changing labels.
+      if (tester.widget<TextField>(find.byType(TextField).first).enabled == true) return;
       await tester.runAsync(() async => Future<void>.delayed(const Duration(milliseconds: 50)));
     }
     fail('Product Promo action did not complete: $label; video calls: ${video.calls}; created: ${video.events.keys}');
