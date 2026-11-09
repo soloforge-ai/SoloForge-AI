@@ -10,7 +10,7 @@ import urllib.parse
 from fastapi.responses import Response
 from backend import product_promo as promo
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.soloforge_session import require_soloforge_session
@@ -659,37 +659,37 @@ def regenerate_content_job(
     return selected
 
 
-@router.post("/local-promo")
+@router.post("/local-promo", dependencies=[Depends(promo.require_enabled)])
 def create_local_promo(body: promo.PromoBrief, authorization: str | None = Header(default=None)):
     return promo.prepare(_supabase_request, _patch_job, authorization, body)
 
 
-@router.get("/{job_id}/local-promo")
+@router.get("/{job_id}/local-promo", dependencies=[Depends(promo.require_enabled)])
 def get_local_promo(job_id: str, authorization: str | None = Header(default=None)):
     return promo.get_job(_supabase_request, authorization, job_id)
 
 
-@router.put("/{job_id}/local-promo")
+@router.put("/{job_id}/local-promo", dependencies=[Depends(promo.require_enabled)])
 def revise_local_promo(job_id: str, body: promo.PromoBrief, authorization: str | None = Header(default=None)):
     return promo.prepare(_supabase_request, _patch_job, authorization, body, job_id)
 
 
-@router.post("/{job_id}/local-promo/storyboard-review")
+@router.post("/{job_id}/local-promo/storyboard-review", dependencies=[Depends(promo.require_enabled)])
 def review_local_storyboard(job_id: str, body: promo.PromoDecision, authorization: str | None = Header(default=None)):
     return promo.decide(_supabase_request, _patch_job, authorization, job_id, body)
 
 
-@router.post("/{job_id}/local-promo/render")
+@router.post("/{job_id}/local-promo/render", dependencies=[Depends(promo.require_enabled)])
 def render_local_promo(job_id: str, authorization: str | None = Header(default=None)):
     return promo.render(_supabase_request, _patch_job, authorization, job_id)
 
 
-@router.post("/{job_id}/local-promo/review")
+@router.post("/{job_id}/local-promo/review", dependencies=[Depends(promo.require_enabled)])
 def review_local_video(job_id: str, body: promo.PromoDecision, authorization: str | None = Header(default=None)):
     return promo.decide(_supabase_request, _patch_job, authorization, job_id, body, final=True)
 
 
-@router.get("/{job_id}/local-promo/video")
+@router.get("/{job_id}/local-promo/video", dependencies=[Depends(promo.require_enabled)])
 def local_promo_video(job_id: str, export: bool = False, authorization: str | None = Header(default=None)):
     data, digest = promo.artifact(_supabase_request, authorization, job_id, export)
     return Response(data, media_type="video/mp4", headers={
@@ -698,7 +698,7 @@ def local_promo_video(job_id: str, export: bool = False, authorization: str | No
     })
 
 
-@router.get("/local-promo/jobs")
+@router.get("/local-promo/jobs", dependencies=[Depends(promo.require_enabled)])
 def list_local_promos(authorization: str | None = Header(default=None)):
     principal = promo.owner(authorization)
     rows = _supabase_request("GET", "content_jobs?select=" + _FIELDS
@@ -706,7 +706,7 @@ def list_local_promos(authorization: str | None = Header(default=None)):
     return {"items": rows}
 
 
-@router.get("/{job_id}/local-promo/original")
+@router.get("/{job_id}/local-promo/original", dependencies=[Depends(promo.require_enabled)])
 def local_promo_original(job_id: str, authorization: str | None = Header(default=None)):
     data, digest = promo.original(_supabase_request, authorization, job_id)
     return Response(data, media_type="application/octet-stream", headers={
