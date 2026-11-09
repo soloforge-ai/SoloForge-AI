@@ -59,6 +59,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(api, 'process_video_asset_job', forbidden)
     monkeypatch.setenv('OWNER_V2_AUTH_ENABLED', 'true')
     monkeypatch.setenv('SOLOFORGE_PROMO_LOCAL_ROOT', str(tmp_path/'media'))
+    monkeypatch.setenv('SOLOFORGE_PRODUCT_PROMO_ENABLED', 'true')
     session = {'owner_id': OWNER, 'primary_email': 'owner@example.test', 'status': 'active'}
     def rpc(name, body):
         assert name == 'session_identity'
@@ -314,3 +315,31 @@ def test_unavailable_artifact_returns_actionable_conflict(setup, monkeypatch):
     response = client.get(path(job, '/video'))
     assert response.status_code == 409
     assert 'unavailable' in response.json()['detail'].lower()
+
+
+def test_product_promo_disabled_by_default_blocks_all_routes(setup, monkeypatch):
+    client, rows, _, _ = setup
+    job = create(setup)
+    monkeypatch.delenv('SOLOFORGE_PRODUCT_PROMO_ENABLED', raising=False)
+    base = path(job)
+    calls = [
+        ('POST', '/v1/content-jobs/local-promo'),
+        ('GET', '/v1/content-jobs/local-promo/jobs'),
+        ('GET', base),
+        ('PUT', base),
+        ('POST', base + '/storyboard-review'),
+        ('POST', base + '/render'),
+        ('POST', base + '/review'),
+        ('GET', base + '/video'),
+        ('GET', base + '/video?export=true'),
+        ('GET', base + '/original'),
+    ]
+    before = deepcopy(rows)
+    for method, url in calls:
+        response = client.request(method, url)
+        assert response.status_code == 404, (method, url, response.text)
+    assert rows == before
+    monkeypatch.setenv('SOLOFORGE_PRODUCT_PROMO_ENABLED', 'false')
+    assert client.get(base + '/video').status_code == 404
+    monkeypatch.setenv('SOLOFORGE_PRODUCT_PROMO_ENABLED', 'TRUE')
+    assert client.get(base).status_code == 200
