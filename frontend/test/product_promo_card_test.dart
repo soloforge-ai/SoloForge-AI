@@ -68,6 +68,7 @@ class OfflinePromoService extends ContentJobService {
 class OfflineVideo extends VideoPlayerPlatform {
   bool fail = false;
   final events = <int, StreamController<VideoEvent>>{};
+  final disposals = <int, Completer<void>>{};
   final calls = <String>[];
   @override
   Future<void> init() async {}
@@ -77,6 +78,7 @@ class OfflineVideo extends VideoPlayerPlatform {
     final id = events.length;
     final stream = StreamController<VideoEvent>();
     events[id] = stream;
+    disposals[id] = Completer<void>();
     if (fail) {
       stream.addError(PlatformException(code: 'offline', message: 'Decoder unavailable'));
     } else {
@@ -90,7 +92,11 @@ class OfflineVideo extends VideoPlayerPlatform {
   @override
   Stream<VideoEvent> videoEventsFor(int id) => events[id]!.stream;
   @override
-  Future<void> dispose(int id) async { calls.add('dispose'); await events[id]!.close(); }
+  Future<void> dispose(int id) async {
+    calls.add('dispose');
+    await events[id]!.close();
+    disposals[id]!.complete();
+  }
   @override
   Future<void> play(int id) async { calls.add('play'); }
   @override
@@ -149,7 +155,11 @@ void main() {
     picker = OfflinePicker(); FilePicker.platform = picker;
     service = OfflinePromoService(); shares = 0;
     messenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'),
-        (_) async => directory.path);
+        (_) async {
+          // Exercise completion-based waiting, including a slow CI filesystem.
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          return directory.path;
+        });
     messenger.setMockMethodCallHandler(const MethodChannel('dev.fluttercommunity.plus/share'),
         (call) async { shares++; return 'offline.target'; });
   });
@@ -173,13 +183,20 @@ void main() {
     // Start the action outside FakeAsync: preview and sharing await real file I/O.
     await tester.runAsync(() async {
       await tester.tap(finder);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
     });
-    await tester.pumpAndSettle();
+    for (var attempt = 0; attempt < 100; attempt++) {
+      await tester.pump();
+      if (find.byType(LinearProgressIndicator).evaluate().isEmpty) return;
+      await tester.runAsync(() async => Future<void>.delayed(const Duration(milliseconds: 50)));
+    }
+    fail('Product Promo action did not complete: $label');
   }
   Future<void> close(WidgetTester tester) async {
-    await tester.pumpWidget(const SizedBox());
-    await tester.runAsync(() async => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const SizedBox());
+      await Future.wait(video.disposals.values.map((c) => c.future))
+          .timeout(const Duration(seconds: 5));
+    });
   }
 
   testWidgets('preview then explicit hash-bound approval enables save/share; reject disables export', (tester) async {
