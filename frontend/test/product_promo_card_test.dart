@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/pages/content_job_page.dart' show kProductPromoEnabled;
 import 'package:frontend/services/content_job_service.dart';
 import 'package:frontend/widgets/product_promo_card.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -141,6 +142,9 @@ class OfflinePicker extends FilePicker {
 }
 
 void main() {
+  test('Product Promo UI is disabled without explicit compile-time opt-in', () {
+    expect(kProductPromoEnabled, isFalse);
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late OfflineVideo video;
