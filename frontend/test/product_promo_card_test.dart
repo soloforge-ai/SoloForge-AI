@@ -185,17 +185,23 @@ void main() {
       await tester.tap(finder);
     });
     for (var attempt = 0; attempt < 100; attempt++) {
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
       if (find.byType(LinearProgressIndicator).evaluate().isEmpty) return;
       await tester.runAsync(() async => Future<void>.delayed(const Duration(milliseconds: 50)));
     }
-    fail('Product Promo action did not complete: $label');
+    fail('Product Promo action did not complete: $label; video calls: ${video.calls}; created: ${video.events.keys}');
   }
   Future<void> close(WidgetTester tester) async {
     await tester.runAsync(() async {
       await tester.pumpWidget(const SizedBox());
       await Future.wait(video.disposals.values.map((c) => c.future))
           .timeout(const Duration(seconds: 5));
+      // Widget disposal also deletes the preview directory after player disposal.
+      for (var attempt = 0; attempt < 100; attempt++) {
+        if (await directory.list().isEmpty) return;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      fail('Preview files were not cleaned up after disposal');
     });
   }
 
