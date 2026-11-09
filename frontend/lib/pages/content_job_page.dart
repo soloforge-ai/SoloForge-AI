@@ -6,6 +6,12 @@ import 'package:share_plus/share_plus.dart';
 import '../core/theme/app_theme.dart';
 import '../models/content_job.dart';
 import '../services/content_job_service.dart';
+import '../widgets/product_promo_card.dart';
+
+/// Explicit compile-time opt-in; absent flag keeps Product Promo hidden.
+const bool kProductPromoEnabled = bool.fromEnvironment(
+  'SOLOFORGE_PRODUCT_PROMO_ENABLED', defaultValue: false,
+);
 
 class ContentQualityReview {
   const ContentQualityReview({
@@ -105,8 +111,10 @@ class _ContentJobPageState extends State<ContentJobPage> {
     _visualPrompt = TextEditingController(text: _job.visualPrompt ?? '');
     _motionPrompt = TextEditingController(text: _job.motionPrompt ?? '');
     _productUrl = TextEditingController(text: _initialProductUrl(_job));
-    _loadFeedback();
-    _loadAssetPreview();
+    if (!_job.contentPackage.containsKey("local_promo")) {
+      _loadFeedback();
+      _loadAssetPreview();
+    }
   }
 
   bool get _requiresCeoReview =>
@@ -390,6 +398,18 @@ class _ContentJobPageState extends State<ContentJobPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_job.contentPackage.containsKey('local_promo') && !kProductPromoEnabled) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Content job')),
+        body: const Center(child: Text('Product Promo is not enabled.')),
+      );
+    }
+    if (_job.contentPackage.containsKey('local_promo')) {
+      return Scaffold(appBar: AppBar(title: const Text('Product promo')),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          ProductPromoCard(service: _service, jobId: _job.id),
+        ]));
+    }
     return PopScope(
       onPopInvokedWithResult: (_, _) {},
       child: Scaffold(
@@ -409,6 +429,11 @@ class _ContentJobPageState extends State<ContentJobPage> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (kProductPromoEnabled)
+            ExpansionTile(
+              title: const Text('Local product promo'),
+              children: [ProductPromoCard(service: _service)],
+            ),
             Text(_job.idea, style: Theme.of(context).textTheme.headlineSmall),
             const SizedBox(height: 12),
             Wrap(

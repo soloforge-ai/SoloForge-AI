@@ -42,7 +42,7 @@ jobs:
         run: flutter --version
 
       - name: Get dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Regenerate launcher icons
         run: dart run flutter_launcher_icons
