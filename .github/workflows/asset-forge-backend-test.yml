@@ -32,7 +32,7 @@ jobs:
   backend-test:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
           python -m pip install -r backend/asset_forge/requirements.txt pytest httpx
 
       - name: Install offline render test dependencies
-        timeout-minutes: 6
+        timeout-minutes: 18
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             # The hosted runner's Azure mirror timed out downloading FFmpeg dependencies.
