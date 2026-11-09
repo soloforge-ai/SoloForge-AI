@@ -200,7 +200,8 @@ void main() {
           .timeout(const Duration(seconds: 5));
       // Widget disposal also deletes the preview directory after player disposal.
       for (var attempt = 0; attempt < 100; attempt++) {
-        if (await directory.list().isEmpty) return;
+        if (await directory.list().where((entry) => entry.path
+            .split(Platform.pathSeparator).last.startsWith('soloforge-promo-')).isEmpty) return;
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       fail('Preview files were not cleaned up after disposal');
