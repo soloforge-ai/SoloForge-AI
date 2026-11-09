@@ -256,7 +256,8 @@ def _probe_media(path: Path, kind: Literal["video", "audio"]) -> dict[str, Any]:
 
 
 def render_local_video(
-    base_video: Path, narration: Path, script: str, output: Path, *,
+    base_video: Path, narration: Path | None, script: str, output: Path, *,
+    profile: str = "legacy", storyboard: dict[str, Any] | None = None,
     duration_policy: Literal["preserve_video", "voiceover"] = "preserve_video",
     subtitle_cues: Sequence[SubtitleCue] | None = None,
 ) -> dict[str, Any]:
@@ -268,6 +269,10 @@ def render_local_video(
     Inputs are local trusted files; output must be a new path. Failed renders
     leave inputs and previous outputs intact and can be resumed with a new path.
     """
+    if profile == "product_promo_v1":
+        return _render_product_promo(base_video, narration, output, storyboard)
+    if profile != "legacy" or narration is None:
+        raise ValueError("Unknown profile or missing legacy narration")
     base_video, narration, output = (Path(p).resolve() for p in (base_video, narration, output))
     if duration_policy not in {"preserve_video", "voiceover"}:
         raise ValueError("Unknown duration policy")
@@ -598,3 +603,89 @@ async def final_render_worker_loop() -> None:
         except Exception as exc:
             print("final_render_worker_loop_error", {"exception_type": type(exc).__name__})
         await asyncio.sleep(30)
+
+
+def _render_product_promo(source: Path, narration: Path | None, output: Path,
+                          storyboard: dict[str, Any] | None) -> dict[str, Any]:
+    """Local product profile of the shared compositor. No network or job I/O."""
+    from PIL import Image, ImageOps
+    source, output = Path(source).resolve(), Path(output).resolve()
+    if not storyboard or storyboard.get("profile") != "product_promo_v1":
+        raise ValueError("Approved product storyboard required")
+    if output.exists() or output == source or output.suffix != ".mp4":
+        raise ValueError("Output must be a new MP4")
+    if source.stat().st_size > 20 * 1024 * 1024:
+        raise ValueError("Product image exceeds 20 MiB")
+    original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    if original_hash != storyboard["source_sha256"]:
+        raise ValueError("Product source hash changed")
+    scenes = storyboard["scenes"]
+    if [(s["start"], s["end"]) for s in scenes] != [(0, 3), (3, 11), (11, 15)]:
+        raise ValueError("Invalid product scene timing")
+    narration_hash = None
+    if narration is not None:
+        narration = Path(narration).resolve()
+        if narration == output or narration.stat().st_size > 32 * 1024 * 1024:
+            raise ValueError("Invalid local narration")
+        if _probe_media(narration, "audio")["duration_sec"] > 15:
+            raise ValueError("Narration exceeds approved 15 seconds")
+        narration_hash = hashlib.sha256(narration.read_bytes()).hexdigest()
+    with TemporaryDirectory(prefix="soloforge_promo_", dir=output.parent) as tmp:
+        root = Path(tmp)
+        with Image.open(source) as image:
+            if image.width * image.height > 24_000_000 or image.width < 16 or image.height < 16:
+                raise ValueError("Invalid product image dimensions")
+            image.load()
+            product = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGBA"), (900, 1250))
+            canvas = Image.new("RGB", (1080, 1920), "#171923")
+            canvas.paste(product, ((1080-product.width)//2, (1920-product.height)//2), product)
+            canvas.save(root / "canvas.png")
+        # Copy is plain text, never an FFmpeg/ASS expression supplied by a caller.
+        cues = []
+        for scene in scenes:
+            copy = str(scene["text"])
+            if len(copy) > 240 or any(c in copy for c in "{}\\") or any(ord(c)<32 and c!='\n' for c in copy):
+                raise ValueError("Invalid scene copy")
+            cues.append(SubtitleCue(scene["start"], scene["end"], copy))
+        _write_subtitle_cues(cues, 15, root / "subs.srt")
+        # Trusted scene transitions, never caller-provided ASS markup.
+        subtitle_path = root / "subs.srt"
+        content = subtitle_path.read_text(encoding="utf-8")
+        for cue in cues:
+            content = content.replace("\n" + cue.text + "\n", "\n{\\fad(150,150)}" + cue.text + "\n")
+        subtitle_path.write_text(content, encoding="utf-8")
+        rendered = root / "final.mp4"
+        # Zoom only the padded canvas (1.00..1.03), never the product beyond its safe box.
+        filters = (
+            "zoompan=z='1+0.03*on/449':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':"
+            "d=450:s=1080x1920:fps=30,"
+            "fade=t=in:st=0:d=0.2,fade=t=out:st=14.8:d=0.2,"
+            "subtitles=subs.srt:force_style='FontName=Noto Sans Thai,FontSize=22,"
+            "Alignment=2,MarginV=48,MarginL=24,MarginR=24,Outline=1',"
+            + ffmpeg_brand_filter() + ",format=yuv420p"
+        )
+        audio_args = (["-protocol_whitelist", "file,pipe", "-i", str(narration)] if narration
+                      else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+            "-protocol_whitelist", "file,pipe", "-i", str(root / "canvas.png"),
+            *audio_args, "-vf", filters, "-map", "0:v:0", "-map", "1:a:0",
+            "-t", "15", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "-threads", "1", "-filter_threads", "1", "-af", "apad,alimiter=limit=0.90",
+            "-c:a", "aac", "-ar", "48000", "-movflags", "+faststart", str(rendered)
+        ], cwd=root, check=True, capture_output=True, timeout=240)
+        video = _probe_media(rendered, "video")
+        if (video.get("width"), video.get("height"), video.get("codec_name"), video.get("pix_fmt")) != (1080, 1920, "h264", "yuv420p") or abs(video["duration_sec"]-15)>1/30:
+            raise RuntimeError("Product promo media contract failed")
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(rendered),
+                        "-f", "null", "-"], check=True, capture_output=True, timeout=120)
+        if hashlib.sha256(source.read_bytes()).hexdigest() != original_hash:
+            raise RuntimeError("Source changed during rendering")
+        if narration and hashlib.sha256(narration.read_bytes()).hexdigest() != narration_hash:
+            raise RuntimeError("Narration changed during rendering")
+        os.link(rendered, output)
+    return {"profile": "product_promo_v1", "resolution": "1080x1920", "duration_sec": video["duration_sec"],
+            "source_sha256": original_hash, "narration_sha256": narration_hash,
+            "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "brand_applied": True, "brand_stamp_version": BRAND_STAMP_VERSION,
+            "review_required": True, "provider_calls": 0, "publishing_calls": 0}

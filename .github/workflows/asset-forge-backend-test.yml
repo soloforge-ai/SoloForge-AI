@@ -32,7 +32,7 @@ jobs:
   backend-test:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
           python -m pip install -r backend/asset_forge/requirements.txt pytest httpx
 
       - name: Install offline render test dependencies
-        timeout-minutes: 6
+        timeout-minutes: 18
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             # The hosted runner's Azure mirror timed out downloading FFmpeg dependencies.
@@ -90,11 +90,20 @@ jobs:
 
       - name: Run complete backend and scanner test suites
         run: |
-          PYTHONPATH=backend/asset_forge:. python -m pytest -q -rA \
-            backend/asset_forge/tests \
-            backend/tests \
-            tools/scanner/tests \
-            backend/asset_forge/test_character_memory_bridge.py
+          PYTHONPATH=backend/asset_forge:. python - <<'PY'
+          import socket
+          import sys
+          # Permit disposable loopback test servers, never provider/production sockets.
+          def offline_network(event, args):
+              if event == 'socket.connect' and args[0].family in (socket.AF_INET, socket.AF_INET6):
+                  if args[1][0] not in ('127.0.0.1', '::1', 'localhost'):
+                      raise OSError('External network disabled for offline tests')
+          sys.addaudithook(offline_network)
+          import pytest
+          raise SystemExit(pytest.main(['-q', '-rA', 'backend/asset_forge/tests',
+              'backend/tests', 'tools/scanner/tests',
+              'backend/asset_forge/test_character_memory_bridge.py']))
+          PY
 
   # Explicit manual invocation only. Never run automatically on PR/push.
   s1-offline-verification:

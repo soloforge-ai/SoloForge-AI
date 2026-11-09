@@ -76,6 +76,28 @@ class ContentSkillRouter:
 
 class ContentSkillPlanner:
     @staticmethod
+    def product_promo(job: dict[str, Any]) -> dict[str, Any]:
+        """Fixed local composition plan; never invent copy or request generation."""
+        required = ("hook", "cta", "source_sha256", "revision")
+        if any(not job.get(key) for key in required):
+            raise ValueError("Approved copy, source hash and revision required")
+        claims = job.get("claims") or []
+        facts = job.get("source_facts") or []
+        if not claims or any(claim not in facts for claim in claims):
+            raise ValueError("Every claim must match an owner-supported fact")
+        return {
+            "profile": "product_promo_v1", "revision": job["revision"],
+            "source_sha256": job["source_sha256"], "duration_sec": 15,
+            "width": 1080, "height": 1920,
+            "scenes": [
+                {"start": 0, "end": 3, "role": "HOOK", "text": job["hook"]},
+                {"start": 3, "end": 11, "role": "PRODUCT", "text": " · ".join(claims)},
+                {"start": 11, "end": 15, "role": "CTA", "text": job["cta"]},
+            ],
+            "motion": "contained_drift_v1", "generation_needed": False,
+        }
+
+    @staticmethod
     def _validate_required(job: dict[str, Any], skill: dict[str, Any]) -> None:
         required = list((skill.get("input_contract") or {}).get("required") or [])
         missing = [name for name in required if not str(job.get(name) or "").strip()]

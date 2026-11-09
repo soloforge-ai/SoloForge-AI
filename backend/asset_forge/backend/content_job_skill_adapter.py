@@ -127,3 +127,9 @@ def preview_content_job_skill(row: dict[str, Any]) -> dict[str, Any]:
         "skill_input": skill_input,
         "skill_result": result,
     }
+
+
+def product_promo_storyboard(row: dict[str, Any]) -> dict[str, Any]:
+    """Adapt the same Content Job package into the local promo profile."""
+    from backend.content_skill_runtime import ContentSkillPlanner
+    return ContentSkillPlanner.product_promo(row["content_package"]["local_promo"]["brief"])
