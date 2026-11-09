@@ -46,12 +46,15 @@ jobs:
 
       - name: Capture SDK-resolved dependency lockfile
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: flutter-resolved-lockfile
-          path: frontend/pubspec.lock
-          if-no-files-found: error
-          retention-days: 3
+        # Public dependency metadata only; avoids the repository's full artifact quota.
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib
+          from pathlib import Path
+          data = Path('pubspec.lock').read_bytes()
+          print('PUBSPEC_LOCK_SHA256=' + hashlib.sha256(data).hexdigest())
+          print('PUBSPEC_LOCK_BASE64=' + base64.b64encode(data).decode())
+          PY
 
       - name: Regenerate launcher icons
         run: dart run flutter_launcher_icons
