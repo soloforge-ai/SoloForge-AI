@@ -8,6 +8,11 @@ import '../models/content_job.dart';
 import '../services/content_job_service.dart';
 import '../widgets/product_promo_card.dart';
 
+/// Explicit compile-time opt-in; absent flag keeps Product Promo hidden.
+const bool kProductPromoEnabled = bool.fromEnvironment(
+  'SOLOFORGE_PRODUCT_PROMO_ENABLED', defaultValue: false,
+);
+
 class ContentQualityReview {
   const ContentQualityReview({
     required this.status,
@@ -393,6 +398,12 @@ class _ContentJobPageState extends State<ContentJobPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_job.contentPackage.containsKey('local_promo') && !kProductPromoEnabled) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Content job')),
+        body: const Center(child: Text('Product Promo is not enabled.')),
+      );
+    }
     if (_job.contentPackage.containsKey('local_promo')) {
       return Scaffold(appBar: AppBar(title: const Text('Product promo')),
         body: ListView(padding: const EdgeInsets.all(16), children: [
@@ -418,6 +429,7 @@ class _ContentJobPageState extends State<ContentJobPage> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (kProductPromoEnabled)
             ExpansionTile(
               title: const Text('Local product promo'),
               children: [ProductPromoCard(service: _service)],
