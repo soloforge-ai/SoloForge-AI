@@ -39,7 +39,7 @@ _FIELDS = (
     "id,idea,status,score,score_reason,hook,script,caption,cta,"
     "visual_prompt,motion_prompt,risk_level,qa_status,publish_platform,"
     "publish_status,publora_post_id,published_at,video_storage_path,render_status,render_qa,video_url,"
-    "generator_provider,generator_model,generated_at,"
+    "generator_provider,generator_model,generated_at,error_message,"
     "created_at,updated_at,content_package"
 )
 

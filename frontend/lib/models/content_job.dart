@@ -27,6 +27,7 @@ class ContentJob {
     this.qaStatus,
     this.generatorProvider,
     this.generatorModel,
+    this.errorMessage,
     this.publoraPostId,
     this.publishedAt,
     this.videoStoragePath,
@@ -52,6 +53,7 @@ class ContentJob {
   final String publishStatus;
   final String? generatorProvider;
   final String? generatorModel;
+  final String? errorMessage;
   final String? publoraPostId;
   final DateTime? publishedAt;
   final String? videoStoragePath;
@@ -148,7 +150,13 @@ class ContentJob {
   String? get blocker {
     final explicit = contentPackage['blocker']?.toString();
     if (explicit != null && explicit.trim().isNotEmpty) return explicit.trim();
-    if (status == 'GENERATION_FAILED') return 'Generation failed';
+    if (status == 'GENERATION_FAILED') {
+      final providerError = errorMessage?.trim();
+      if (providerError?.startsWith('Pollinations:') == true) {
+        return providerError;
+      }
+      return 'Generation failed';
+    }
     if (status == 'ASSET_FAILED') return 'Asset generation failed';
     if (status == 'AUDIO_FAILED') return 'Audio generation failed';
     if (status == 'RENDER_FAILED') return 'Render failed';
@@ -177,6 +185,7 @@ class ContentJob {
       publishStatus: json['publish_status']?.toString() ?? 'PENDING',
       generatorProvider: json['generator_provider']?.toString(),
       generatorModel: json['generator_model']?.toString(),
+      errorMessage: json['error_message']?.toString(),
       publoraPostId: json['publora_post_id']?.toString(),
       publishedAt: _asDate(json['published_at']),
       videoStoragePath: json['video_storage_path']?.toString(),

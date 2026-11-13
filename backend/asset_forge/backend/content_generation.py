@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -130,6 +131,41 @@ _GENERIC_ANCHORS = {
 
 class NonRetryableGenerationError(RuntimeError):
     """Generation cannot succeed without a configuration or quality change."""
+
+
+class PollinationsGenerationError(NonRetryableGenerationError):
+    """Safe, actionable provider error that must not be automatically retried."""
+
+
+def _pollinations_http_error(status: int) -> PollinationsGenerationError:
+    if status in {400, 404, 422}:
+        detail = "model or request was rejected; check the current model catalog and request schema"
+    elif status in {401, 403}:
+        detail = "key authentication or model permission was rejected"
+    elif status == 402:
+        detail = "key budget or available Pollen was insufficient"
+    elif status == 429:
+        detail = "rate limit or key budget was reached"
+    else:
+        detail = f"provider returned HTTP {status}"
+    return PollinationsGenerationError(
+        f"{detail}; no automatic retry was made. Check key usage before retrying."
+    )
+
+
+def _pollinations_transport_error(error: Exception) -> PollinationsGenerationError:
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, (TimeoutError, socket.timeout)) or (
+        isinstance(reason, str) and "timed out" in reason.lower()
+    ):
+        detail = "request timed out and its charge outcome may be unknown"
+    elif isinstance(error, (ValueError, KeyError, TypeError)):
+        detail = "provider returned an invalid response for the expected content schema"
+    else:
+        detail = "provider transport failed and its charge outcome may be unknown"
+    return PollinationsGenerationError(
+        f"{detail}; no automatic retry was made. Check key usage before retrying."
+    )
 
 
 def _idea_anchors(idea: str) -> list[str]:
@@ -259,6 +295,7 @@ def _call_provider(
     content_package: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, str] | None:
     require_generation_execution()
+    pollinations_failure: PollinationsGenerationError | None = None
     for provider, key_env, model_env, default_model, endpoint in PROVIDERS:
         api_key = os.getenv(key_env, "").strip()
         if not api_key:
@@ -329,7 +366,8 @@ def _call_provider(
             headers=headers,
             method="POST",
         )
-        for attempt in range(1, PROVIDER_MAX_ATTEMPTS + 1):
+        max_attempts = 1 if provider == "pollinations" else PROVIDER_MAX_ATTEMPTS
+        for attempt in range(1, max_attempts + 1):
             try:
                 with urllib.request.urlopen(req, timeout=60) as response:
                     body = json.loads(response.read().decode("utf-8"))
@@ -342,10 +380,13 @@ def _call_provider(
                     "exception_type": type(exc).__name__,
                     "status": exc.code,
                     "attempt": attempt,
-                    "max_attempts": PROVIDER_MAX_ATTEMPTS,
+                    "max_attempts": max_attempts,
                     "transient": transient,
                 })
-                if not transient or attempt >= PROVIDER_MAX_ATTEMPTS:
+                if provider == "pollinations":
+                    pollinations_failure = _pollinations_http_error(exc.code)
+                    break
+                if not transient or attempt >= max_attempts:
                     break
                 delay = PROVIDER_BACKOFF_SECONDS[
                     min(attempt - 1, len(PROVIDER_BACKOFF_SECONDS) - 1)
@@ -362,10 +403,14 @@ def _call_provider(
                     "provider": provider,
                     "exception_type": type(exc).__name__,
                     "attempt": attempt,
-                    "max_attempts": PROVIDER_MAX_ATTEMPTS,
+                    "max_attempts": max_attempts,
                     "transient": False,
                 })
+                if provider == "pollinations":
+                    pollinations_failure = _pollinations_transport_error(exc)
                 break
+    if pollinations_failure is not None:
+        raise pollinations_failure
     return None
 
 
@@ -437,13 +482,18 @@ def _fail_job(job: dict[str, Any], exc: Exception) -> None:
     retry_count = int(job.get("retry_count") or 0) + 1
     retryable = not isinstance(exc, NonRetryableGenerationError)
     status = "SELECTED" if retryable and retry_count <= 2 else "GENERATION_FAILED"
+    error_message = (
+        f"Pollinations: {str(exc)[:480]}"
+        if isinstance(exc, PollinationsGenerationError)
+        else f"{type(exc).__name__}: {str(exc)[:500]}"
+    )
     _supabase_request(
         "PATCH",
         f"content_jobs?id=eq.{job_id}",
         body={
             "status": status,
             "retry_count": retry_count,
-            "error_message": f"{type(exc).__name__}: {str(exc)[:500]}",
+            "error_message": error_message,
         },
     )
 

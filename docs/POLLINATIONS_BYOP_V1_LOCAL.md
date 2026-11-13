@@ -1,5 +1,41 @@
 # BYOP V1 local application wiring — verification limited by sandbox
 
+## Content Factory text generation integration (2026-11-13)
+
+The existing Content Factory provider registry calls Pollinations Chat
+Completions at `https://gen.pollinations.ai/v1/chat/completions`. Its current
+default model, `openai/gpt-5.4-nano`, is listed by the official model catalog and
+supports that endpoint. The current catalog marks it `paid_only: false` but
+still lists nonzero per-token Pollen prices; it must not be treated as free.
+The worker accepts only a server-side `sk_` key and
+requires `POLLINATIONS_TEXT_ENABLED=true`; a `pk_` App Key is not a generation
+credential. Text generation uses the existing selected-job, review and editing
+path. Pollinations failures are stored as sanitized actionable errors, and this
+provider is not automatically retried because a timeout or upstream failure can
+leave the charge outcome uncertain.
+
+This adapter reads `POLLINATIONS_API_KEY` from backend configuration; it does not
+forward a key from the existing Pollinations OAuth session. OAuth connection
+state alone does not grant Content Factory spending authority.
+
+This configuration is **not spending authorization**. The execution policy
+remains fail-closed; neither an OAuth login, an `sk_` key, nor the text-enabled
+flag opens the Content Factory generation gate. Do not copy a personal key into
+Production or enable a worker to test this path.
+
+Before any real test, the owner must separately approve a text-generation
+spending path that binds the selected job/model to a verified Pollinations key,
+explicit user consent and a finite key budget/expiry, with durable reservation
+and one-use dispatch evidence. Then authorize one non-production request.
+Until that exists, only fake-transport tests are permitted and real generation
+is blocked. Pollinations documents that requests spend Pollen from the wallet;
+the key budget is a spending ceiling, not a separate balance.
+
+Official references checked 2026-11-13:
+[API documentation](https://gen.pollinations.ai/docs),
+[live model catalog](https://gen.pollinations.ai/v1/models), and
+[Pollinations Pay guide](https://github.com/pollinations/pollinations/blob/main/BRING_YOUR_OWN_POLLEN.md).
+
 ## Owner-supplied snapshot contract reconciliation (local only)
 
 Baseline remains `bed3476f5045bc447a8067b0260c83a7aff83859`; the prior eight-file
