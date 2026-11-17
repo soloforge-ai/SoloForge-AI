@@ -44,37 +44,40 @@ class AnalysisCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "AI Analysis",
-              style: TextStyle(
-                color: AshColors.boneWhite,
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
+    return SizedBox(
+      width: double.infinity,
+      child: Card(
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "AI Analysis",
+                style: TextStyle(
+                  color: AshColors.boneWhite,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-            ),
-            const SizedBox(height: 20),
-            _section("Category", intelligence.category),
-            _section("Keywords", intelligence.keywords.join(", ")),
-            _section(
-              "Audience",
-              "• ${intelligence.audience.join("\n• ")}",
-            ),
-            _section(
-              "Selling Points",
-              intelligence.sellingPoints.join("\n• "),
-            ),
-            _section(
-              "Pain Points",
-              intelligence.painPoints.join("\n• "),
-            ),
-          ],
+              const SizedBox(height: 20),
+              _section("Category", intelligence.category),
+              _section("Keywords", intelligence.keywords.join(", ")),
+              _section(
+                "Audience",
+                "• ${intelligence.audience.join("\n• ")}",
+              ),
+              _section(
+                "Selling Points",
+                intelligence.sellingPoints.join("\n• "),
+              ),
+              _section(
+                "Pain Points",
+                intelligence.painPoints.join("\n• "),
+              ),
+            ],
+          ),
         ),
       ),
     );
