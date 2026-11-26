@@ -6,10 +6,12 @@ Portable, instruction-first Agent Skill for discovering the established problem 
 The canonical instructions are in .agents/skills/reframe/SKILL.md. Keep this as the single source of truth. Platform adapters explain loading and invocation; they must not fork the workflow.
 
 ## Supported environments
-- ChatGPT / Codex: Codex and supported ChatGPT surfaces can discover Agent Skills from .agents/skills. Availability varies by product, plan, workspace, and surface. See adapters/chatgpt.md.
+- ChatGPT desktop app: standalone Skills are supported on the documented desktop surface. ChatGPT mobile chat does not automatically load this repository folder; use the attached-file/paste fallback. Skills bundled in plugins have a different availability model. See adapters/chatgpt.md.
+- Codex: discovers repository Skills from .agents/skills.
 - Claude Code: a thin native loader under .claude/skills/reframe points to the canonical file. See adapters/claude.md.
-- Gemini CLI: supports the interoperable .agents/skills path. See adapters/gemini.md.
-- Gemini Enterprise app: do not assume the web app loads repository Skill folders. Use the manual fallback in adapters/gemini.md.
+- claude.ai: custom Skill upload is available only on supported plans/workspaces with code execution enabled. See adapters/claude.md.
+- Gemini CLI: discovers .agents/skills as a workspace Skill alias.
+- Gemini Enterprise app: do not assume the web/mobile app loads repository Skill folders. Use the manual fallback in adapters/gemini.md.
 
 ## Invocation
 - Native Skill host: select or invoke the installed skill using that host's supported mechanism.
