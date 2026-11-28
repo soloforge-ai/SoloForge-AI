@@ -21,7 +21,7 @@ from backend.content_asset_generation import process_asset_job, retire_original_
 from backend.asset_provider import requires_ceo_asset_review, require_ceo_render_provenance
 from backend.audio_generation import process_video_asset_job
 from backend.final_render import process_audio_ready_job
-from backend.publora_publishing import media_urls_for_job, _signed_storage_url
+from backend.storage_media import media_urls_for_job, signed_storage_url
 from backend.content_job_skill_adapter import preview_content_job_skill
 from backend.product_grounding import (
     ProductGroundingError,
@@ -38,7 +38,7 @@ router = APIRouter(prefix="/v1/content-jobs", tags=["content-jobs"])
 _FIELDS = (
     "id,idea,status,score,score_reason,hook,script,caption,cta,"
     "visual_prompt,motion_prompt,risk_level,qa_status,publish_platform,"
-    "publish_status,publora_post_id,published_at,video_storage_path,render_status,render_qa,video_url,"
+    "publish_status,published_at,video_storage_path,render_status,render_qa,video_url,"
     "generator_provider,generator_model,generated_at,"
     "created_at,updated_at,content_package"
 )
@@ -316,7 +316,7 @@ def get_asset_preview(
         digest = str(package.get("asset_sha256") or "")
         if not path or len(digest) != 64:
             raise HTTPException(409, "CEO image has no verifiable preview")
-        urls = [_signed_storage_url("content-assets", path)]
+        urls = [signed_storage_url("content-assets", path)]
     else:
         urls = media_urls_for_job(job)
     if not urls:

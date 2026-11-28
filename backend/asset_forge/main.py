@@ -39,7 +39,6 @@ from backend.final_render import create_signed_video_url, final_render_worker_lo
 from backend.prawtwan_chat import router as prawtwan_chat_router
 from backend.content_jobs_api import router as content_jobs_router
 from backend.analytics_api import router as analytics_router
-from backend.publishing_api import router as publishing_router
 from backend.ops_webhook import router as ops_webhook_router
 from backend.byop_router import router as byop_router
 
@@ -60,7 +59,6 @@ app.include_router(owner_v2_router)
 app.include_router(prawtwan_chat_router)
 app.include_router(content_jobs_router)
 app.include_router(analytics_router)
-app.include_router(publishing_router)
 app.include_router(ops_webhook_router)
 app.include_router(byop_router)
 

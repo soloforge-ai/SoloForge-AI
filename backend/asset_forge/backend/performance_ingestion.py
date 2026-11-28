@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from typing import Any
 import urllib.parse
 
-from backend.publora_publishing import get_post, list_connections
 from backend.shared_supabase import supabase_request as _supabase_request
 
 
@@ -25,96 +24,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def provider_capabilities() -> list[dict[str, Any]]:
-    rows = []
-    for connection in list_connections():
-        platform_id = str(connection.get("platformId") or "")
-        if not platform_id:
-            continue
-        platform = platform_id.split("-", 1)[0].strip().lower()
-        rows.append(
-            {
-                "provider": "publora",
-                "platform": platform,
-                "platform_id": platform_id,
-                "username": connection.get("username"),
-                "connection_status": connection.get("connectionStatus"),
-                "token_status": connection.get("tokenStatus"),
-                "metadata_sync": True,
-                "engagement_metrics": False
-                if platform in {"instagram", "tiktok", "youtube"}
-                else None,
-            }
-        )
-    return rows
-
-
-def _insert_event(
-    job_id: str,
-    *,
-    event_type: str,
-    actor: str,
-    metadata: dict[str, Any],
-) -> None:
-    _supabase_request(
-        "POST",
-        "content_job_events",
-        body={
-            "content_job_id": job_id,
-            "event_type": event_type,
-            "actor": actor,
-            "metadata": metadata,
-            "occurred_at": _now(),
-        },
-    )
-
-
-def sync_publora_metadata(job: dict[str, Any]) -> dict[str, Any]:
-    job_id = str(job.get("id") or "")
-    post_group_id = str(job.get("publora_post_id") or "").strip()
-    if not job_id:
-        raise ValueError("Content job id is required")
-    if not post_group_id:
-        raise ValueError("Content job is not linked to a Publora post")
-
-    payload = get_post(post_group_id)
-    posts = payload.get("posts") or []
-
-    platform_posts: list[dict[str, Any]] = []
-    for raw in posts:
-        if not isinstance(raw, dict):
-            continue
-        platform = str(raw.get("platform") or "").lower()
-        platform_posts.append(
-            {
-                "platform": platform,
-                "status": raw.get("status"),
-                "platform_post_id": raw.get("postedId"),
-                "permalink": raw.get("permalink"),
-                "metrics_supported": False
-                if platform in {"instagram", "tiktok", "youtube"}
-                else None,
-            }
-        )
-
-    result = {
-        "provider": "publora",
-        "post_group_id": post_group_id,
-        "status": payload.get("status"),
-        "platform_posts": platform_posts,
-        "metrics_ingested": 0,
-        "synced_at": _now(),
-    }
-
-    _insert_event(
-        job_id,
-        event_type="PROVIDER_SYNC",
-        actor="publora",
-        metadata=result,
-    )
-    return result
-
-
 def store_import_snapshot(
     item: dict[str, Any],
 ) -> dict[str, Any]:
@@ -125,7 +34,7 @@ def store_import_snapshot(
     encoded = urllib.parse.quote(job_id, safe="")
     jobs = _supabase_request(
         "GET",
-        f"content_jobs?id=eq.{encoded}&select=id,publora_post_id&limit=1",
+        f"content_jobs?id=eq.{encoded}&select=id&limit=1",
     ) or []
     if not jobs:
         raise ValueError(f"Unknown content job: {job_id}")
@@ -135,7 +44,6 @@ def store_import_snapshot(
         "content_job_id": job_id,
         "platform": str(item.get("platform") or "").strip().lower(),
         "source": "import",
-        "publora_post_id": item.get("publora_post_id") or job.get("publora_post_id"),
         "platform_post_id": item.get("platform_post_id"),
         "metadata": dict(item.get("metadata") or {}),
     }

@@ -451,8 +451,6 @@ class _ContentJobPageState extends State<ContentJobPage> {
                   _Chip(label: 'Route ${_job.pipelineRoute}'),
                 if (_job.assetStatus != '-')
                   _Chip(label: 'Asset ${_job.assetStatus}'),
-                if (_job.publishStatus.isNotEmpty)
-                  _Chip(label: 'Publish ${_job.publishStatus}'),
               ],
             ),
             if (_job.status == 'READY_TO_PUBLISH' ||
@@ -595,21 +593,6 @@ class _ContentJobPageState extends State<ContentJobPage> {
                 controller: _productUrl,
                 busy: _busy,
                 onResolve: _resolveProduct,
-              ),
-            if (_job.publoraPostId != null)
-              _ReadOnlySection(
-                title: 'Publora Post',
-                value: _job.publoraPostId,
-              ),
-            if (_job.scheduledTime != null)
-              _ReadOnlySection(
-                title: 'Scheduled',
-                value: _job.scheduledTime!.toLocal().toString(),
-              ),
-            if (_job.publishedAt != null)
-              _ReadOnlySection(
-                title: 'Published',
-                value: _job.publishedAt!.toLocal().toString(),
               ),
             _ReadOnlySection(
               title: 'MiniBoss Reason',
