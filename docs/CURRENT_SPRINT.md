@@ -21,7 +21,7 @@
 
 **Closed initiatives:** Owner Identity V2 (P0 development scope) and Pollinations OAuth / BYOP development cycle.
 
-**Next focus (owner-approved 2026-10-31):** Post-Sprint Cleanup Audit — Dead Code, Duplicate Systems & PR Reconciliation — **STRICT READ-ONLY**. Approval covers inspection and classification only, not code changes, PR closure, merges, or deletions.
+**Historical next focus (owner-approved 2026-10-31):** Post-Sprint Cleanup Audit — Dead Code, Duplicate Systems & PR Reconciliation — originally **STRICT READ-ONLY**. The owner's 2026-11-29 authorization supersedes that boundary only for the specifically approved Publora retirement and Git delivery scope. All unrelated cleanup, PR closure, merge and deployment work remains unauthorized.
 
 ### Post-Sprint Cleanup Audit — Approved Scope (2026-10-31)
 
