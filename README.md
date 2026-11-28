@@ -116,7 +116,7 @@ Before expanding the product, SoloForge must complete these steps in order:
 
 Definition of Done for the current product gate:
 
-> One real content job begins as an idea inside SoloForge and reaches a real published destination with traceable evidence across the workflow.
+One real content job begins as an idea inside SoloForge and produces a useful, reviewable, branded, locally exportable package with traceable evidence across the workflow.
 
 ---
 
@@ -127,7 +127,7 @@ These capabilities exist in code but must not be described as fully production-p
 - live AI provider execution for the current content workflow
 - autonomous asset/video progression across every required worker
 - reliable local export from the same tested content job
-- post-publication performance feedback closing the loop
+- performance feedback from manually imported metrics closing the loop
 - unattended 24/7 content operation
 
 ---

@@ -123,7 +123,7 @@ Record at minimum:
 - audio/render state if required
 - export artifact path / file reference
 - local export verification
-- real destination evidence
+- local file-open / download evidence
 
 ## E2E Success Condition
 
@@ -243,7 +243,7 @@ The following foundations should be preserved unless an E2E blocker requires a t
 
 Do not promote these to fully production-proven status before the current E2E milestone:
 
-- continuous Idea → Publish orchestration
+- continuous Idea → Export orchestration
 - live AI provider execution within the exact E2E route
 - complete worker progression for a real job
 - real local export from that job
