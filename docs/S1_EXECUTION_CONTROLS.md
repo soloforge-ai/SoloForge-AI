@@ -1,3 +1,5 @@
+> **Historical note (2026-11-29):** This S1 checkpoint predates the owner-approved complete retirement of Publora. References below to existing Publora schedules or publishing synchronization are historical and must not be treated as current behavior.
+
 # S1 fail-closed execution controls
 
 Base: `3611f73853915d6254c0f4c4427106fe3073fffd`.

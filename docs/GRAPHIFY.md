@@ -12,8 +12,8 @@ content_jobs
   -> content_router
   -> content_asset_generation
   -> audio_generation / final_render
-  -> publishing_api / publora_publishing
-  -> PUBLISHED
+  -> local Save / Export
+  -> EXPORTED
 ```
 
 The Flutter side should be traced from the content queue and job detail pages through `ContentJobService` to the backend API.

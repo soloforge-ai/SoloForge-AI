@@ -58,7 +58,7 @@ def test_timeline_is_scoped_to_requested_job(monkeypatch) -> None:
     def fake_request(method, path, body=None, prefer=None, **kwargs):
         paths.append(path)
         if path.startswith("content_jobs?id=eq."):
-            return [{"id": "job-1", "publora_post_id": None, "publish_platform": "tiktok"}]
+            return [{"id": "job-1", "publish_platform": "tiktok"}]
         if path.startswith("content_job_events?"):
             return [{"id": 1, "event_type": "BASELINE", "to_status": "NEW"}]
         raise AssertionError(path)
@@ -80,7 +80,6 @@ def test_job_feedback_uses_latest_snapshot(monkeypatch) -> None:
         if path.startswith("content_jobs?id=eq."):
             return [{
                 "id": "job-1",
-                "publora_post_id": "group-1",
                 "publish_platform": "tiktok",
                 "content_package": {"format": "short_video_demo"},
             }]

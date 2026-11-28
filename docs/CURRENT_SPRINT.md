@@ -1,5 +1,14 @@
 # SoloForge AI Current Work
 
+## Owner Decision Update — 2026-11-29: Publora RETIRED
+
+- Owner explicitly approved complete removal of the Publora integration and confirmed there are no scheduled posts to cancel or migrate.
+- Publora is **RETIRED**, not reusable or compatibility-preserved. Remove its backend adapter/routes, frontend connection and scheduling UI, provider metadata sync, provider-specific tests and active documentation references.
+- The content workflow ends at reviewed output and local Save / Export. No external publishing integration is part of the active product path.
+- Historical sprint notes below that mention Publora describe superseded plans only; they are not current implementation guidance.
+- This cleanup is limited to a development branch and Draft PR. No merge, deployment, production DB migration, or production mutation is authorized.
+
+
 > Human-maintained source of truth for owner-approved priorities and closure decisions.
 >
 > This file MUST NOT be overwritten by Project Scanner output.

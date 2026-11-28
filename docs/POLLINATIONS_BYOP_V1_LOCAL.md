@@ -1,3 +1,5 @@
+> **Historical note (2026-11-29):** This BYOP implementation checkpoint predates the owner-approved retirement of Publora. References to Publora publishing files below are historical snapshots only, not current dependencies or instructions to restore the integration.
+
 # BYOP V1 local application wiring — verification limited by sandbox
 
 ## Owner-supplied snapshot contract reconciliation (local only)

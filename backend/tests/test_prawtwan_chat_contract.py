@@ -192,30 +192,3 @@ def test_shared_session_never_authorizes_provider_execution(monkeypatch, kind, e
         assert response.status_code == expected
         assert "mock-provider-token" not in response.text
     assert calls == []
-
-
-@pytest.mark.parametrize("action", ["publish-now", "schedule"])
-def test_shared_pollinations_session_cannot_authorize_publora(monkeypatch, action):
-    from unittest.mock import Mock
-    from backend import publishing_api, publora_publishing
-
-    namespace = prawtwan.get_pollinations_access_token_from_authorization.__globals__
-    monkeypatch.setitem(namespace, "_sessions", {
-        "shared-oauth": oauth._OAuthSession("mock-only", oauth.time.time() + 600, "profile usage")
-    })
-    assert prawtwan.get_pollinations_access_token_from_authorization("Bearer shared-oauth") is None
-    database = Mock(side_effect=AssertionError("No publishing DB access"))
-    network = Mock(side_effect=AssertionError("No publishing network access"))
-    monkeypatch.setattr(publishing_api, "_supabase_request", database)
-    monkeypatch.setattr(publora_publishing.urllib.request, "urlopen", network)
-    app = FastAPI()
-    app.include_router(publishing_api.router)
-    payload = {"platform_ids": []}
-    if action == "schedule":
-        payload["scheduled_time"] = "2027-01-01T12:00:00Z"
-    response = TestClient(app).post(f"/v1/publishing/job/{action}",
-                                   headers={"Authorization": "Bearer shared-oauth"},
-                                   json=payload)
-    assert response.status_code == 401
-    database.assert_not_called()
-    network.assert_not_called()

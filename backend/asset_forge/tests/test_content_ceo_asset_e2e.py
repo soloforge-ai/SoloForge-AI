@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend import (
     asset_provider, content_asset_generation as assets, content_jobs_api,
-    execution_policy, publora_publishing, publishing_api, content_router, final_render,
+    execution_policy, content_router, final_render,
 )
 import runtime
 
@@ -133,7 +133,7 @@ def test_content_job_mock_ceo_attachment_and_review_output(offline, monkeypatch)
     def signed_url(bucket, path):
         assert bucket == "content-assets" and path == package["asset_storage_path"]
         return "https://offline.invalid/cover.png"
-    monkeypatch.setattr(publora_publishing, "_signed_storage_url", signed_url)
+    monkeypatch.setattr("backend.storage_media.signed_storage_url", signed_url)
     monkeypatch.setattr(content_jobs_api, "_signed_storage_url", signed_url)
     assert content_jobs_api.get_asset_preview(job["id"], "offline-session") == {
         "url": "https://offline.invalid/cover.png", "media_type": "image",
@@ -267,39 +267,6 @@ def test_review_requires_authentication_and_atomic_current_package(offline, monk
     package["asset_sha256"] = "b" * 64  # Replacement after the request snapshot.
     assert client.post(url, json=payload).status_code == 409
     assert offline["transitions"] == []
-
-
-@pytest.mark.parametrize("review", [None, "PENDING", "REJECTED", "APPROVED"])
-def test_pending_rejected_or_stale_review_cannot_publish_or_route(offline, monkeypatch, review):
-    def forbidden(*args, **kwargs):
-        pytest.fail("Unreviewed CEO image reached publishing I/O")
-    package = offline["job"]["content_package"]
-    package.update(asset_status="READY", asset_storage_path="j/cover.png", asset_sha256="a" * 64,
-                   asset_review_status=review, asset_review_sha256="b" * 64)
-    # Even a legacy/mis-stated READY_TO_PUBLISH row must fail before account I/O.
-    offline["job"]["status"] = "READY_TO_PUBLISH"
-    monkeypatch.setattr(publishing_api, "require_publishing_enabled", lambda: None)
-    monkeypatch.setattr(publishing_api, "_get_job", lambda _: deepcopy(offline["job"]))
-    monkeypatch.setattr(publishing_api, "_require_session", lambda _: None)
-    monkeypatch.setattr(publishing_api, "list_connections", forbidden)
-    monkeypatch.setattr(publishing_api, "_supabase_request", forbidden)
-    monkeypatch.setattr(publora_publishing, "list_connections", forbidden)
-    client = TestClient(forge.app, backend_options={"use_uvloop": True})
-    assert client.post("/v1/publishing/offline-ceo-job/publish-now", json={}).status_code == 400
-    assert client.post("/v1/publishing/offline-ceo-job/schedule", json={
-        "scheduled_time": "2099-01-01T00:00:00Z"}).status_code == 400
-    now = datetime.now(timezone.utc)
-    with pytest.raises(ValueError):
-        publishing_api._claim_submission(offline["job"], platform_ids=[], scheduled_time=now)
-    with pytest.raises(ValueError):
-        publora_publishing.submit_to_publora(offline["job"], platform_ids=[], scheduled_time=now)
-    with pytest.raises(ValueError):
-        content_router._route_approved_row(offline["job"])
-    captured = []
-    monkeypatch.setattr(final_render, "_supabase_request", lambda *a, **k: captured.append(k["body"]))
-    with pytest.raises(asset_provider.CharacterAssetError):
-        final_render._finish(offline["job"], "j/video.mp4", {})
-    assert captured == []
 
 
 @pytest.mark.parametrize("route,expected", [("personal_post", "READY_TO_PUBLISH"),
@@ -476,39 +443,6 @@ def test_real_offline_render_consumes_approved_ceo_and_binds_output(offline, mon
     asset_provider.require_ceo_render_provenance(job)
     assert job["render_qa"]["source_asset_sha256"] == package["asset_review_sha256"]
     (offline["evidence_dir"] / "render-job.json").write_text(json.dumps(job, indent=2))
-
-
-@pytest.mark.parametrize("defect", ["missing", "source_hash", "source_path", "output_path", "video_url", "failed_qa"])
-def test_unproven_ceo_video_blocked_at_all_publishing_boundaries(offline, monkeypatch, defect):
-    job = offline["job"]
-    package = job["content_package"]
-    package.update(pipeline_route="VIDEO", asset_status="READY", asset_storage_path="j/ceo.png",
-                   asset_sha256="a" * 64, asset_review_sha256="a" * 64, asset_review_status="APPROVED")
-    job.update(status="READY_TO_PUBLISH", video_storage_path=f"{job['id']}/{'b' * 64}.mp4",
-               render_qa={"status": "PASS", "source_asset_sha256": "a" * 64, "source_asset_storage_path": "j/ceo.png",
-                          "output_sha256": "b" * 64, "output_storage_path": f"{job['id']}/{'b' * 64}.mp4"})
-    asset_provider.require_ceo_render_provenance(job)
-    if defect == "missing":
-        job.pop("render_qa")
-    elif defect == "source_hash":
-        job["render_qa"]["source_asset_sha256"] = "c" * 64
-    elif defect == "source_path":
-        job["render_qa"]["source_asset_storage_path"] = "old/image.png"
-    elif defect == "output_path":
-        job["video_storage_path"] = "old/video.mp4"
-    elif defect == "video_url":
-        job["video_url"] = "https://offline.invalid/unproven.mp4"
-    else:
-        job["render_qa"]["status"] = "FAIL"
-    monkeypatch.setattr(publishing_api, "require_publishing_enabled", lambda: None)
-    monkeypatch.setattr(publishing_api, "_require_session", lambda _: None)
-    monkeypatch.setattr(publishing_api, "_get_job", lambda _: deepcopy(job))
-    client = TestClient(forge.app, backend_options={"use_uvloop": True})
-    assert client.post("/v1/publishing/offline-ceo-job/publish-now", json={}).status_code == 400
-    assert client.post("/v1/publishing/offline-ceo-job/schedule", json={"scheduled_time": "2099-01-01T00:00:00Z"}).status_code == 400
-    for submit in (publishing_api._claim_submission, publora_publishing.submit_to_publora):
-        with pytest.raises(ValueError):
-            submit(job, platform_ids=[], scheduled_time=datetime.now(timezone.utc))
 
 
 def test_unrelated_video_preserves_existing_source_and_output_contract(offline, monkeypatch):

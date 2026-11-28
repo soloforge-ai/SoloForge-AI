@@ -4,7 +4,7 @@
 
 SoloForge AI is a modular AI-powered platform for creators, affiliate marketers, and solo entrepreneurs.
 
-The project combines product intelligence, content generation, creative production, publishing, and automation into a reusable creator operating system.
+The project combines product intelligence, content generation, creative production, analytics, and local export into a reusable creator operating system.
 
 ---
 
@@ -14,7 +14,7 @@ The project combines product intelligence, content generation, creative producti
 
 The active goal is not to add more features.
 
-The active goal is to prove that the systems already implemented can complete one real production workflow from idea to published post:
+The active goal is to prove that the systems already implemented can complete one real production workflow from idea to a reviewable, branded, locally exportable content package:
 
 ```text
 Idea
@@ -25,9 +25,8 @@ Idea
 → Asset Generation
 → SoloForge Branding
 → TTS / Final Render when required
-→ Ready to Publish
-→ Publora
-→ Real Published Post
+→ Reviewable Output
+→ Local Save / Export
 ```
 
 After this path is proven end-to-end, the next approved business initiative is:
@@ -68,7 +67,6 @@ The following foundations are implemented and retained on `main`:
 - TTS pipeline
 - Subtitle and final-render pipeline
 - Supabase-backed content state / storage integration
-- Publora publishing integration
 - Content analytics / performance ingestion foundations
 - Telegram-related retained workflows
 - Asset Forge v1
@@ -128,7 +126,7 @@ These capabilities exist in code but must not be described as fully production-p
 
 - live AI provider execution for the current content workflow
 - autonomous asset/video progression across every required worker
-- real Publora-to-platform publishing from the same tested content job
+- reliable local export from the same tested content job
 - post-publication performance feedback closing the loop
 - unattended 24/7 content operation
 
@@ -175,7 +173,7 @@ Existing retained implementations may remain in the repository without being act
 - 🎬 Content Studio / Content Jobs
 - 🖼 Asset Generation and Branding
 - 🔊 TTS and Final Render
-- 📤 Publora Publishing Integration
+- 📦 Local Save / Export
 - 📈 Analytics / Performance Foundations
 - 📱 Flutter Mobile Application
 - ⚡ Documentation Pipeline
@@ -205,13 +203,10 @@ Review / Approval
 Asset / Audio / Render
       │
       ▼
-Ready to Publish
+Ready for Export
       │
       ▼
-Publora
-      │
-      ▼
-Published Platform
+Local Save / Download
 ```
 
 The architecture already contains many of these components. The current milestone is to verify that they operate correctly as one continuous production path.
@@ -315,7 +310,6 @@ These checks validate important components, but they do **not** replace the curr
 
 ## Publishing
 
-- Publora
 
 ## Development
 

@@ -275,13 +275,11 @@ def test_byop_default_pricing_remains_blocked(persistent):
 
 
 def test_byop_owner_guard_and_legacy_workers_remain_separate(persistent,monkeypatch):
-    from backend import soloforge_session,content_jobs_api,publishing_api,content_asset_generation
+    from backend import soloforge_session,content_jobs_api,content_asset_generation
     with pytest.raises(HTTPException):soloforge_session.require_soloforge_session(auth(PRINCIPALS[1]))
     flow=persistent['flow'];header,cid,job,consent=prepared(persistent,PRINCIPALS[1])
     monkeypatch.setattr(content_jobs_api,'_supabase_request',lambda *a,**k:[job])
-    monkeypatch.setattr(publishing_api,'_supabase_request',lambda *a,**k:[job])
     with pytest.raises(HTTPException):content_jobs_api._get_row(job['id'])
-    with pytest.raises(HTTPException):publishing_api._get_job(job['id'])
     assert content_asset_generation._process_claimed_asset(job) is False
     assert not persistent['calls']
 
