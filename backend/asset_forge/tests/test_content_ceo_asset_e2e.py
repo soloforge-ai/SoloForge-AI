@@ -133,8 +133,7 @@ def test_content_job_mock_ceo_attachment_and_review_output(offline, monkeypatch)
     def signed_url(bucket, path):
         assert bucket == "content-assets" and path == package["asset_storage_path"]
         return "https://offline.invalid/cover.png"
-    monkeypatch.setattr("backend.storage_media.signed_storage_url", signed_url)
-    monkeypatch.setattr(content_jobs_api, "_signed_storage_url", signed_url)
+    monkeypatch.setattr(content_jobs_api, "signed_storage_url", signed_url)
     assert content_jobs_api.get_asset_preview(job["id"], "offline-session") == {
         "url": "https://offline.invalid/cover.png", "media_type": "image",
         "asset_status": "READY", "pipeline_route": "VISUAL",
@@ -346,7 +345,7 @@ def test_video_pending_image_preview_returns_current_hash(offline, monkeypatch):
     def signed(bucket, path):
         assert bucket == "content-assets" and path == package["asset_storage_path"]
         return "https://offline.invalid/current.png"
-    monkeypatch.setattr(content_jobs_api, "_signed_storage_url", signed)
+    monkeypatch.setattr(content_jobs_api, "signed_storage_url", signed)
     client = TestClient(forge.app, backend_options={"use_uvloop": True})
     result = client.get("/v1/content-jobs/offline-ceo-job/asset-preview")
     assert result.status_code == 200
