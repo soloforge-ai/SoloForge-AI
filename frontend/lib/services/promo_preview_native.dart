@@ -8,7 +8,7 @@ Future<({VideoPlayerController controller, Future<void> Function() release})>
     openPromoPreview(Uint8List bytes) async {
   final directory = await (await getTemporaryDirectory()).createTemp('soloforge-promo-');
   Future<void> release() async {
-    await directory.delete(recursive: true);
+    if (await directory.exists()) await directory.delete(recursive: true);
   }
 
   try {
