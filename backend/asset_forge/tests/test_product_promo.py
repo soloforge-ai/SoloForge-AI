@@ -12,7 +12,10 @@ import struct
 from pathlib import Path
 import socket
 import subprocess
+import tempfile
 import threading
+from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import wave
@@ -22,7 +25,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 import pytest
 
-from backend import content_jobs_api as api, product_promo as promo, local_video, owner_v2, publishing_api
+from backend import content_jobs_api as api, product_promo as promo, local_video, owner_v2, private_storage, publishing_api
 
 OWNER = '11111111-1111-4111-8111-111111111111'
 OTHER = '22222222-2222-4222-8222-222222222222'
@@ -59,6 +62,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(api, 'process_video_asset_job', forbidden)
     monkeypatch.setenv('OWNER_V2_AUTH_ENABLED', 'true')
     monkeypatch.setenv('SOLOFORGE_PROMO_LOCAL_ROOT', str(tmp_path/'media'))
+    monkeypatch.setenv('SOLOFORGE_PROMO_MEDIA_STORE', 'local')
     monkeypatch.setenv('SOLOFORGE_PRODUCT_PROMO_ENABLED', 'true')
     session = {'owner_id': OWNER, 'primary_email': 'owner@example.test', 'status': 'active'}
     def rpc(name, body):
@@ -111,6 +115,161 @@ def approve_story(setup, job):
         'revision': p['brief']['revision'], 'sha256': p['snapshot_sha256'], 'approved': True})
     assert r.status_code == 200, r.text
     return r.json()
+
+
+@pytest.fixture
+def shared_store(setup, monkeypatch):
+    objects = {}
+    calls = []
+    public = set()
+    failed = set()
+    monkeypatch.setenv("SOLOFORGE_PROMO_MEDIA_STORE", "supabase")
+    monkeypatch.setenv("SUPABASE_URL", "https://storage.example.test")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "offline-storage-fixture")
+
+    def open_request(request, *, timeout):
+        assert request.get_header("Authorization") == "Bearer offline-storage-fixture"
+        assert timeout == 30
+        assert urlsplit(request.full_url).netloc == "storage.example.test"
+        path = urlsplit(request.full_url).path.removeprefix("/storage/v1/")
+        method = request.get_method()
+        calls.append((method, path))
+        if method == "GET" and path.startswith("bucket/"):
+            bucket = path.removeprefix("bucket/")
+            return BytesIO(json.dumps({"id": bucket, "public": bucket in public}).encode())
+        if method == "GET" and path.startswith("object/authenticated/"):
+            key = path.removeprefix("object/authenticated/")
+            if key not in objects:
+                raise HTTPError(request.full_url, 404, "Missing", {}, BytesIO())
+            return BytesIO(objects[key])
+        assert method == "POST" and path.startswith("object/")
+        assert request.get_header("X-upsert") == "false"
+        key = path.removeprefix("object/")
+        if key.split("/")[0] in failed:
+            raise HTTPError(request.full_url, 503, "Offline failure", {}, BytesIO())
+        if key in objects:
+            raise HTTPError(request.full_url, 409, "Duplicate", {}, BytesIO())
+        objects[key] = request.data
+        return BytesIO()
+
+    monkeypatch.setattr(private_storage, "_open", open_request)
+    return objects, calls, public, failed
+
+
+def test_shared_media_recovers_and_exports_on_separate_instances(setup, shared_store, monkeypatch):
+    client, rows, session, root = setup
+    objects, calls, _, _ = shared_store
+    now = 1000
+    monkeypatch.setattr(promo, "time", lambda: now)
+    audio = BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0\0" * 16000)
+
+    local_roots = []
+    scratch_roots = []
+
+    def instance(name):
+        local = root / name
+        local_roots.append(local)
+        monkeypatch.setenv("SOLOFORGE_PROMO_LOCAL_ROOT", str(local))
+        scratch = root / f"{name}-scratch"
+        scratch.mkdir()
+        scratch_roots.append(scratch)
+        monkeypatch.setattr(promo, "tempfile", SimpleNamespace(
+            TemporaryDirectory=lambda **opts: tempfile.TemporaryDirectory(dir=scratch, **opts),
+        ))
+
+    instance("upload-instance")
+    job = approve_story(setup, create(setup, {
+        **brief(), "audio_base64": base64.b64encode(audio.getvalue()).decode(),
+    }))
+    persisted = rows[job["id"]]["content_package"]["local_promo"]
+    assert persisted["media_store"] == "supabase"
+    # Model process death after claiming the job, with only the row and objects surviving.
+    persisted.update(state="RENDERING", render_claim={"id": str(uuid4()), "expires_at": now})
+    assert {name.split("/")[0] for name in objects} == {"content-assets", "content-audio"}
+
+    instance("render-instance")
+    rendered = client.post(path(job, "/render"))
+    assert rendered.status_code == 200, rendered.text
+    state = rendered.json()["content_package"]["local_promo"]
+    assert state["state"] == "READY"
+    assert state["artifact"] == state["output_sha256"] + ".mp4"
+    assert "render_claim" not in state
+    assert all(f"/{OWNER}/{job['id']}/" in name for name in objects)
+    assert all(not local.exists() for local in local_roots)
+    assert all(not list(scratch.iterdir()) for scratch in scratch_roots)
+
+    instance("review-instance")
+    assert client.get(path(job, "/original")).content == picture()
+    preview = client.get(path(job, "/video"))
+    assert preview.status_code == 200
+    assert client.get(path(job, "/video?export=true")).status_code == 409
+    digest = promo.sha(preview.content)
+    assert digest == preview.headers["X-Content-SHA256"]
+    review = {"revision": 1, "sha256": digest, "approved": True}
+    assert client.post(path(job, "/review"), json=review).status_code == 200
+    assert client.get(path(job, "/video?export=true")).content == preview.content
+    count = len(calls)
+    session["owner_id"] = OTHER
+    assert client.get(path(job, "/video?export=true")).status_code == 404
+    assert len(calls) == count
+
+
+def test_shared_media_fails_closed_for_public_bucket(setup, shared_store):
+    client, rows, _, _ = setup
+    objects, calls, public, _ = shared_store
+    public.add("content-assets")
+    assert client.post("/v1/content-jobs/local-promo", json=brief()).status_code == 503
+    assert not objects and not rows
+    assert calls == [("GET", "bucket/content-assets")]
+
+
+def test_shared_upload_failure_does_not_attach_artifact_and_can_be_retried(setup, shared_store, monkeypatch):
+    client, rows, _, _ = setup
+    objects, _, _, failed = shared_store
+    job = approve_story(setup, create(setup))
+
+    def render(source, audio, script, output, **kwargs):
+        output.write_bytes(b"offline rendered media")
+        return {"output_sha256": promo.sha(output.read_bytes())}
+
+    monkeypatch.setattr(promo, "render_local_video", render)
+    failed.add("content-video")
+    assert client.post(path(job, "/render")).status_code == 503
+    state = rows[job["id"]]["content_package"]["local_promo"]
+    assert state["state"] == "FAILED" and state["artifact"] is None
+    assert client.get(path(job, "/video")).status_code == 409
+
+    failed.clear()
+    assert client.post(path(job, "/render")).status_code == 200
+    assert client.get(path(job, "/video")).content == b"offline rendered media"
+    key = next(name for name in objects if name.startswith("content-video/"))
+    objects[key] = b"unexpected replacement"
+    assert client.get(path(job, "/video")).status_code == 409
+
+
+def test_shared_mode_keeps_legacy_reads_local_and_reuses_immutable_uploads(setup, shared_store, monkeypatch):
+    client, _, _, _ = setup
+    objects, calls, _, _ = shared_store
+    monkeypatch.setenv("SOLOFORGE_PROMO_MEDIA_STORE", "local")
+    legacy = create(setup)
+    assert not objects and not calls
+    monkeypatch.setenv("SOLOFORGE_PROMO_MEDIA_STORE", "supabase")
+    assert client.get(path(legacy, "/original")).content == picture()
+    assert not calls
+    first = client.put(path(legacy), json={**brief(), "expected_revision": 1})
+    assert first.status_code == 200
+    second = client.put(path(legacy), json={**brief(), "expected_revision": 2})
+    assert second.status_code == 200
+    assert list(objects.values()) == [picture()]
+    assert any(method == "GET" and path.startswith("object/authenticated/") for method, path in calls)
+
+    count = len(calls)
+    monkeypatch.setenv("SOLOFORGE_PROMO_MEDIA_STORE", "local")
+    assert client.get(path(legacy, "/original")).status_code == 503
+    assert len(calls) == count
 
 
 def test_complete_silent_vertical_slice(setup):

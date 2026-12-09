@@ -1,8 +1,5 @@
-"""Local product-profile operations for existing Content Jobs.
-
-No provider transport. Database CAS is the claim boundary; media are private local
-files, never public static assets. Deployment/storage migration is out of scope.
-"""
+"""Offline product rendering with private media and Content Jobs CAS."""
+from contextlib import nullcontext
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
@@ -23,10 +20,16 @@ from .owner_v2 import OwnerV2, Unauthorized, Unavailable
 from .product_grounding import validate_local_product, ProductGroundingError
 from .content_job_skill_adapter import product_promo_storyboard
 from .local_video import render_local_video
+from .private_storage import ObjectUnavailable, StorageUnavailable, put_immutable, read_private
 
 # FFmpeg/ffprobe subprocess timeouts total at most 450 seconds for Product Promo.
 # Leave additional time for local I/O and committing the result before retry.
 RENDER_CLAIM_SECONDS = 600
+MEDIA_TYPES = {
+    ".source": ("content-assets", 20 * 1024 * 1024, "application/octet-stream"),
+    ".audio": ("content-audio", 32 * 1024 * 1024, "application/octet-stream"),
+    ".mp4": ("content-video", 50 * 1024 * 1024, "video/mp4"),
+}
 
 
 class Fact(BaseModel):
@@ -84,6 +87,59 @@ def media_dir(owner_id, job_id):
     path = Path(root).resolve() / str(UUID(owner_id)) / str(UUID(job_id))
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
+
+
+def configured_store():
+    mode = os.getenv("SOLOFORGE_PROMO_MEDIA_STORE", "local").strip().lower()
+    if mode not in {"local", "supabase"}:
+        raise HTTPException(503, "Invalid Product Promo media store configuration")
+    return mode
+
+
+def media_store(promo):
+    mode = promo.get("media_store", "local")
+    if mode == "local":
+        return mode
+    if mode == "supabase" and configured_store() == "supabase":
+        return mode
+    raise HTTPException(503, "Product Promo media store unavailable")
+
+
+def _object_key(owner_id, job_id, name):
+    return f"product-promo/{UUID(owner_id)}/{UUID(job_id)}/{name}"
+
+
+def _store_shared(owner_id, job_id, data, suffix):
+    bucket, limit, content_type = MEDIA_TYPES[suffix]
+    if not data or len(data) > limit:
+        raise HTTPException(422, "Media size limit exceeded")
+    name = sha(data) + suffix
+    try:
+        put_immutable(bucket, _object_key(owner_id, job_id, name), data, content_type)
+    except StorageUnavailable:
+        raise HTTPException(503, "Private media store unavailable; retry explicitly") from None
+    except ObjectUnavailable:
+        raise HTTPException(409, "Immutable media could not be verified") from None
+    return name
+
+
+def _read_media(mode, owner_id, job_id, name, suffix):
+    # Legacy renders use a UUID, while source files and shared renders use SHA-256.
+    stem = r"[0-9a-f-]{36}" if mode == "local" and suffix == ".mp4" else r"[0-9a-f]{64}"
+    if not isinstance(name, str) or not re.fullmatch(stem + re.escape(suffix), name):
+        raise HTTPException(409, "Invalid media reference")
+    if mode == "local":
+        try:
+            return (media_dir(owner_id, job_id) / name).read_bytes()
+        except OSError:
+            raise HTTPException(409, "Local media unavailable; save a new revision and render again") from None
+    bucket, limit, _ = MEDIA_TYPES[suffix]
+    try:
+        return read_private(bucket, _object_key(owner_id, job_id, name), limit)
+    except StorageUnavailable:
+        raise HTTPException(503, "Private media store unavailable; retry explicitly") from None
+    except ObjectUnavailable:
+        raise HTTPException(409, "Private media unavailable; save a new revision and render again") from None
 
 
 def decode(value, maximum):
@@ -165,7 +221,7 @@ def prepare(request, patch, authorization, body, job_id=None):
                 raise ValueError("Plain, single-line copy required")
     except (ValueError, ProductGroundingError) as exc:
         raise HTTPException(422, str(exc)) from None
-    image = decode(body.image_base64, 20 * 1024 * 1024)
+    image = decode(body.image_base64, MEDIA_TYPES[".source"][1])
     try:
         with Image.open(BytesIO(image)) as im:
             if im.format not in {"PNG", "JPEG", "WEBP"} or not 256 <= im.width*im.height <= 24_000_000 or getattr(im, "n_frames", 1) != 1:
@@ -173,17 +229,26 @@ def prepare(request, patch, authorization, body, job_id=None):
             im.verify()
     except Exception:
         raise HTTPException(422, "Valid bounded still product image required") from None
+    audio = decode(body.audio_base64, MEDIA_TYPES[".audio"][1]) if body.audio_base64 else None
     job_id = job["id"] if job else str(uuid4())
-    root = media_dir(principal, job_id)
-    original = store(root, image, ".source")
-    audio = decode(body.audio_base64, 32*1024*1024) if body.audio_base64 else None
-    audio_file = store(root, audio, ".audio") if audio else None
+    mode = media_store(previous) if previous else "local"
+    if mode == "local":
+        mode = configured_store()
+    if mode == "supabase":
+        original = _store_shared(principal, job_id, image, ".source")
+        audio_file = _store_shared(principal, job_id, audio, ".audio") if audio else None
+    else:
+        root = media_dir(principal, job_id)
+        original = store(root, image, ".source")
+        audio_file = store(root, audio, ".audio") if audio else None
     brief = {"canonical_title": body.canonical_title, "hook": body.hook, "cta": body.cta,
              "claims": body.claims, "facts": facts, "source_facts": [f["text"] for f in facts],
              "source_sha256": sha(image), "audio_sha256": sha(audio) if audio else None,
              "revision": body.expected_revision+1}
     promo = {"brief": brief, "original": original, "audio": audio_file, "state": "DRAFT",
              "storyboard_approval": None, "final_review": None, "artifact": None}
+    if mode == "supabase":
+        promo["media_store"] = mode
     package = {"local_owner_id": principal, "product_grounding": grounding,
                "local_promo": promo, "pipeline_route": "VIDEO", "export_only": True}
     storyboard = product_promo_storyboard({"content_package": package})
@@ -209,8 +274,7 @@ def decide(request, patch, authorization, job_id, body, final=False):
     if body.revision != promo["brief"]["revision"] or promo["state"] == "RENDERING":
         raise HTTPException(409, "Review revision changed")
     if final:
-        data, _ = artifact(request, authorization, job_id, export=False)
-        expected = sha(data)
+        _, expected = artifact(request, authorization, job_id, export=False)
     else:
         expected = promo["snapshot_sha256"]
     if body.sha256 != expected:
@@ -224,6 +288,8 @@ def decide(request, patch, authorization, job_id, body, final=False):
 
 def render(request, patch, authorization, job_id):
     job = get_job(request, authorization, job_id)
+    job_id = job["id"]
+    principal = job["content_package"]["local_owner_id"]
     promo = deepcopy(job["content_package"]["local_promo"])
     if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
         raise HTTPException(409, "Input snapshot changed")
@@ -245,19 +311,46 @@ def render(request, patch, authorization, job_id):
     promo.pop("qa", None)
     claimed = update(patch, authorization, job, promo)
     try:
-        root = media_dir(job["content_package"]["local_owner_id"], job_id)
-        output = root / f"{attempt}.mp4"
-        audio = root / promo["audio"] if promo.get("audio") else None
-        expected_audio_hash = promo["brief"]["audio_sha256"]
-        if bool(audio) != bool(expected_audio_hash):
-            raise ValueError("Narration does not match approved brief")
-        qa = render_local_video(root / promo["original"], audio, "", output,
-                                profile="product_promo_v1", storyboard=promo["storyboard"],
-                                expected_narration_sha256=expected_audio_hash)
+        mode = media_store(promo)
+        workspace = (tempfile.TemporaryDirectory(prefix="soloforge-promo-")
+                     if mode == "supabase" else nullcontext(media_dir(principal, job_id)))
+        with workspace as location:
+            root = Path(location)
+            output = root / f"{attempt}.mp4"
+            expected_audio_hash = promo["brief"]["audio_sha256"]
+            source_hash = promo["brief"]["source_sha256"]
+            if (not re.fullmatch(r"[0-9a-f]{64}", source_hash)
+                    or (expected_audio_hash is not None
+                        and not re.fullmatch(r"[0-9a-f]{64}", expected_audio_hash))):
+                raise ValueError("Invalid approved media hash")
+            source_name = source_hash + ".source"
+            audio_name = expected_audio_hash + ".audio" if expected_audio_hash else None
+            if promo["original"] != source_name or promo.get("audio") != audio_name:
+                raise ValueError("Media references do not match approved brief")
+            source = root / source_name
+            audio = root / audio_name if audio_name else None
+            if mode == "supabase":
+                source.write_bytes(_read_media(mode, principal, job_id, source_name, ".source"))
+                if audio is not None:
+                    audio.write_bytes(_read_media(mode, principal, job_id, audio_name, ".audio"))
+            qa = render_local_video(source, audio, "", output, profile="product_promo_v1",
+                                    storyboard=promo["storyboard"],
+                                    expected_narration_sha256=expected_audio_hash)
+            name = output.name
+            if mode == "supabase":
+                if int(time()) >= expires_at:
+                    raise HTTPException(409, "Render claim expired; retry explicitly")
+                with output.open("rb") as file:
+                    data = file.read(MEDIA_TYPES[".mp4"][1] + 1)
+                if sha(data) != qa["output_sha256"]:
+                    raise ValueError("Rendered media hash changed")
+                if owner(authorization) != principal:
+                    raise HTTPException(403, "Owner changed")
+                name = _store_shared(principal, job_id, data, ".mp4")
         if int(time()) >= expires_at:
             raise HTTPException(409, "Render claim expired; retry explicitly")
         promo.pop("render_claim")
-        promo.update(state="READY", artifact=output.name, output_sha256=qa["output_sha256"],
+        promo.update(state="READY", artifact=name, output_sha256=qa["output_sha256"],
                      final_review=None, qa=qa)
         return update(patch, authorization, claimed, promo, status="READY_FOR_REVIEW", render_qa=qa)
     except Exception as exc:
@@ -275,13 +368,6 @@ def render(request, patch, authorization, job_id):
         raise HTTPException(422, "Local render failed; check image/audio and retry explicitly") from None
 
 
-def _read_review_media(path: Path) -> bytes:
-    try:
-        return path.read_bytes()
-    except OSError:
-        raise HTTPException(409, "Local media unavailable; save a new revision and render again") from None
-
-
 def artifact(request, authorization, job_id, export):
     job = get_job(request, authorization, job_id)
     promo = job["content_package"]["local_promo"]
@@ -292,33 +378,34 @@ def artifact(request, authorization, job_id, export):
             or approval.get("sha256") != promo["snapshot_sha256"]
             or approval.get("revision") != promo["brief"]["revision"]):
         raise HTTPException(409, "Current approved render unavailable")
-    root = media_dir(job["content_package"]["local_owner_id"], job_id)
-    expected_audio_hash = promo["brief"]["audio_sha256"]
-    actual_audio_hash = sha(_read_review_media(root / promo["audio"])) if promo.get("audio") else None
-    if actual_audio_hash != expected_audio_hash:
-        raise HTTPException(409, "Narration changed")
-    if sha(_read_review_media(root / promo["original"])) != promo["brief"]["source_sha256"]:
-        raise HTTPException(409, "Product source changed")
-    name = promo.get("artifact", "")
-    if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f-]{36}\.mp4", name):
-        raise HTTPException(409, "Invalid artifact")
-    data = _read_review_media(root / name)
-    if sha(data) != promo.get("output_sha256"):
-        raise HTTPException(409, "Rendered bytes changed")
+    expected_output_hash = promo.get("output_sha256")
     review = promo.get("final_review") or {}
-    if export and (not review.get("approved") or review.get("sha256") != sha(data)
+    if export and (not review.get("approved") or review.get("sha256") != expected_output_hash
                    or review.get("revision") != promo["brief"]["revision"]):
         raise HTTPException(409, "Approve this exact video before exporting")
+    principal = job["content_package"]["local_owner_id"]
+    mode = media_store(promo)
+    expected_audio_hash = promo["brief"]["audio_sha256"]
+    actual_audio_hash = (sha(_read_media(mode, principal, job["id"], promo["audio"], ".audio"))
+                         if promo.get("audio") else None)
+    if actual_audio_hash != expected_audio_hash:
+        raise HTTPException(409, "Narration changed")
+    if sha(_read_media(mode, principal, job["id"], promo["original"], ".source")) != promo["brief"]["source_sha256"]:
+        raise HTTPException(409, "Product source changed")
+    data = _read_media(mode, principal, job["id"], promo.get("artifact"), ".mp4")
+    output_hash = sha(data)
+    if output_hash != expected_output_hash:
+        raise HTTPException(409, "Rendered bytes changed")
     if get_job(request, authorization, job_id)["content_package"] != job["content_package"]:
         raise HTTPException(409, "Content Job changed during media read")
-    return data, sha(data)
+    return data, output_hash
 
 
 def original(request, authorization, job_id):
     job = get_job(request, authorization, job_id)
     p = job["content_package"]["local_promo"]
-    root = media_dir(job["content_package"]["local_owner_id"], job_id)
-    data = _read_review_media(root / p["original"])
+    data = _read_media(media_store(p), job["content_package"]["local_owner_id"],
+                       job["id"], p["original"], ".source")
     if sha(data) != p["brief"]["source_sha256"]:
         raise HTTPException(409, "Product original changed")
     if get_job(request, authorization, job_id)["content_package"] != job["content_package"]:
