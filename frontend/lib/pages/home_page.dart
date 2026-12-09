@@ -6,6 +6,7 @@ import '../models/content_job.dart';
 import '../services/content_job_service.dart';
 import '../services/pollinations_session_service.dart';
 import '../widgets/home/hero_banner.dart';
+import '../widgets/product_promo_card.dart';
 import 'about_page.dart';
 import 'byop_page.dart';
 import 'analytics_page.dart';
@@ -146,16 +147,18 @@ class JobQueuePresentation {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onSignOut});
+  const HomePage({super.key, this.onSignOut, this.contentJobService});
 
   final Future<void> Function()? onSignOut;
+  final ContentJobService? contentJobService;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  final ContentJobService _contentJobService = ContentJobService();
+  late final ContentJobService _contentJobService =
+      widget.contentJobService ?? ContentJobService();
   final PollinationsSessionService _pollinationsSession =
       PollinationsSessionService();
   final TextEditingController _ideaController = TextEditingController();
@@ -586,6 +589,23 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const SizedBox(height: 10),
+            if (kProductPromoEnabled) ...[
+              Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  leading: const Icon(Icons.video_library_outlined),
+                  title: const Text('Product Promo'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ProductPromoPage(service: _contentJobService),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             _IdeaComposerCard(
               controller: _ideaController,
               busy: _ideaBusy,

@@ -117,6 +117,30 @@ def approve_story(setup, job):
     return r.json()
 
 
+def test_browser_can_read_verified_media_hash(setup, monkeypatch):
+    from main import app as asset_forge_app
+
+    job = approve_story(setup, create(setup))
+
+    def render(source, audio, script, output, **kwargs):
+        output.write_bytes(b"offline rendered media")
+        return {"output_sha256": promo.sha(output.read_bytes())}
+
+    monkeypatch.setattr(promo, "render_local_video", render)
+    assert setup[0].post(path(job, "/render")).status_code == 200
+    browser = TestClient(asset_forge_app, headers={
+        "Origin": "https://offline-browser.example.test",
+        "Authorization": TOKEN,
+    })
+    for suffix in ("/original", "/video"):
+        response = browser.get(path(job, suffix))
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == "*"
+        assert response.headers["access-control-expose-headers"].lower() == "x-content-sha256"
+        assert response.headers["x-content-sha256"] == promo.sha(response.content)
+    assert browser.get(path(job, "/video?export=true")).status_code == 409
+
+
 @pytest.fixture
 def shared_store(setup, monkeypatch):
     objects = {}

@@ -52,6 +52,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Content-SHA256"],
 )
 
 app.include_router(pollinations_oauth_router)
