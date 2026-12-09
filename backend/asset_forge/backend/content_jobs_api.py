@@ -21,7 +21,8 @@ from backend.content_asset_generation import process_asset_job, retire_original_
 from backend.asset_provider import requires_ceo_asset_review, require_ceo_render_provenance
 from backend.audio_generation import process_video_asset_job
 from backend.final_render import process_audio_ready_job
-from backend.publora_publishing import media_urls_for_job, _signed_storage_url
+from backend.private_storage import signed_storage_url as _signed_storage_url
+from backend.storage_media import media_urls_for_job
 from backend.content_job_skill_adapter import preview_content_job_skill
 from backend.product_grounding import (
     ProductGroundingError,
