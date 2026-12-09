@@ -26,6 +26,7 @@ dependencies:
   web: 1.1.1
 
 dev_dependencies:
+  test_api: 0.7.12
   video_player_platform_interface: ^6.3.0
   flutter_test:
     sdk: flutter

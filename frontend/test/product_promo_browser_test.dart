@@ -1,3 +1,6 @@
+@TestOn('browser')
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
@@ -10,6 +13,7 @@ import 'package:frontend/pages/home_page.dart';
 import 'package:frontend/services/content_job_service.dart';
 import 'package:frontend/services/promo_preview.dart';
 import 'package:frontend/widgets/product_promo_card.dart';
+import 'package:test_api/scaffolding.dart' show TestOn;
 import 'package:web/web.dart' as web;
 
 class _EmptyJobs extends ContentJobService {
