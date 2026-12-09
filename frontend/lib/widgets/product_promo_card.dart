@@ -1,14 +1,28 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/content_job_service.dart';
+import '../services/promo_preview.dart';
+
+class ProductPromoPage extends StatelessWidget {
+  const ProductPromoPage({super.key, required this.service, this.jobId});
+
+  final ContentJobService service;
+  final String? jobId;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Product promo')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      ProductPromoCard(service: service, jobId: jobId),
+    ]),
+  );
+}
 
 /// The product profile of Content Job review/export, with no publishing actions.
 class ProductPromoCard extends StatefulWidget {
@@ -30,7 +44,8 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
   Uint8List? _image;
   Uint8List? _audio;
   VideoPlayerController? _player;
-  Directory? _previewDirectory;
+  Future<void> Function()? _releasePreview;
+  String? _loadedHash;
   String? _previewHash;
   String? _error;
   bool _busy = false;
@@ -96,10 +111,16 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
 
   Future<void> _clearPreview() async {
     final player = _player;
-    _player = null; _previewHash = null;
-    await player?.dispose();
-    final directory = _previewDirectory; _previewDirectory = null;
-    if (directory != null && await directory.exists()) await directory.delete(recursive: true);
+    final release = _releasePreview;
+    _player = null;
+    _releasePreview = null;
+    _loadedHash = null;
+    _previewHash = null;
+    try {
+      await player?.dispose();
+    } finally {
+      await release?.call();
+    }
   }
 
   Future<void> _pick(bool audio) async {
@@ -142,18 +163,40 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
   }
 
   Future<void> _preview() async {
-    if (kIsWeb) throw UnsupportedError('Local MP4 playback currently requires Android or desktop.');
     final hash = _promo!['output_sha256'] as String;
     final bytes = await widget.service.promoVideo(_job!['id'] as String, hash);
     await _clearPreview();
-    _previewDirectory = await (await getTemporaryDirectory()).createTemp('soloforge-promo-');
-    final file = File('${_previewDirectory!.path}/preview.mp4');
-    await file.writeAsBytes(bytes, flush: true);
-    final player = VideoPlayerController.file(file);
-    _player = player;
-    await player.initialize();
-    _previewHash = hash;
-    await player.play();
+    if (!mounted) return;
+    final preview = await openPromoPreview(bytes);
+    if (!mounted) {
+      try {
+        await preview.controller.dispose();
+      } finally {
+        await preview.release();
+      }
+      return;
+    }
+    _player = preview.controller;
+    _releasePreview = preview.release;
+    try {
+      await preview.controller.initialize();
+      if (!mounted) return;
+      _loadedHash = hash;
+      if (!kIsWeb) await _playPause();
+    } catch (_) {
+      await _clearPreview();
+      rethrow;
+    }
+  }
+
+  Future<void> _playPause() async {
+    final player = _player!;
+    if (player.value.isPlaying) {
+      await player.pause();
+    } else {
+      await player.play();
+      if (mounted && identical(player, _player)) _previewHash = _loadedHash;
+    }
   }
 
   Future<void> _export(bool share) async {
@@ -226,14 +269,11 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
             button('Refresh render status', _refreshRender, enabled: !_dirty),
         ],
         if (ready) ...[
-          button('Play current MP4 preview', _preview),
+          button(kIsWeb ? 'Load current MP4 preview' : 'Play current MP4 preview', _preview),
           if (_player?.value.isInitialized == true) ...[
             AspectRatio(aspectRatio: 9 / 16, child: VideoPlayer(_player!)),
             VideoProgressIndicator(_player!, allowScrubbing: true),
-            button('Play / pause', () async {
-              if (_player!.value.isPlaying) { await _player!.pause(); }
-              else { await _player!.play(); }
-            }),
+            button('Play / pause', _playPause),
           ],
           if (_previewHash != null) Text('Reviewed artifact: $_previewHash', style: Theme.of(context).textTheme.bodySmall),
           Wrap(spacing: 8, children: [

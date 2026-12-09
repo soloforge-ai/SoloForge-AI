@@ -405,10 +405,7 @@ class _ContentJobPageState extends State<ContentJobPage> {
       );
     }
     if (_job.contentPackage.containsKey('local_promo')) {
-      return Scaffold(appBar: AppBar(title: const Text('Product promo')),
-        body: ListView(padding: const EdgeInsets.all(16), children: [
-          ProductPromoCard(service: _service, jobId: _job.id),
-        ]));
+      return ProductPromoPage(service: _service, jobId: _job.id);
     }
     return PopScope(
       onPopInvokedWithResult: (_, _) {},
@@ -429,11 +426,6 @@ class _ContentJobPageState extends State<ContentJobPage> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            if (kProductPromoEnabled)
-            ExpansionTile(
-              title: const Text('Local product promo'),
-              children: [ProductPromoCard(service: _service)],
-            ),
             Text(_job.idea, style: Theme.of(context).textTheme.headlineSmall),
             const SizedBox(height: 12),
             Wrap(
