@@ -7,7 +7,6 @@ from backend.execution_policy import generation_execution_authorized
 import asyncio
 import hashlib
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +22,7 @@ from backend.asset_provider import (
     require_ceo_render_provenance,
 )
 from backend.shared_supabase import supabase_request as _supabase_request
+from backend.private_storage import signed_storage_url
 
 AUDIO_BUCKET = "content-audio"
 CONTENT_ASSET_BUCKET = "content-assets"
@@ -67,37 +67,12 @@ def create_signed_video_url(job_id: str, expires_in: int = 600) -> str:
     rows = _supabase_request(
         "GET",
         f"content_jobs?id=eq.{encoded_job_id}&status=eq.READY_TO_PUBLISH&content_package->>byop_principal=is.null"
-        "&select=video_storage_path&limit=1",
+        "&content_package->>local_promo=is.null&select=video_storage_path&limit=1",
     ) or []
     if not rows or not rows[0].get("video_storage_path"):
         raise ValueError("Final video is not ready")
 
-    object_path = str(rows[0]["video_storage_path"])
-    base_url = _required_env("SUPABASE_URL").rstrip("/")
-    secret_key = _required_env("SUPABASE_SECRET_KEY")
-    encoded_path = urllib.parse.quote(object_path, safe="/")
-    payload = json.dumps({"expiresIn": max(60, min(int(expires_in), 3600))}).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url}/storage/v1/object/sign/{VIDEO_BUCKET}/{encoded_path}",
-        data=payload,
-        headers={
-            "apikey": secret_key,
-            "Authorization": f"Bearer {secret_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError("Could not create signed final-video URL") from exc
-
-    signed = body.get("signedURL") or body.get("signedUrl")
-    if not signed:
-        raise RuntimeError("Supabase did not return a signed URL")
-    return signed if str(signed).startswith("http") else f"{base_url}/storage/v1{signed}"
+    return signed_storage_url(VIDEO_BUCKET, str(rows[0]["video_storage_path"]), expires_in, minimum=60)
 
 
 def _storage_upload(bucket: str, object_path: str, local_path: Path, content_type: str) -> None:

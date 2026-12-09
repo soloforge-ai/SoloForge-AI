@@ -87,7 +87,7 @@ def test_byop_http_owner_and_members_vertical_slice(persistent, http_client, pri
     rendered = client.post(f'/v1/byop/jobs/{jid}/render', headers=headers)
     assert rendered.status_code == 200
     assert rendered.json()['render_qa']['source_asset_sha256'] == sha
-    monkeypatch.setattr('backend.publora_publishing._signed_storage_url', lambda *a: 'https://offline.invalid/video')
+    monkeypatch.setattr('backend.private_storage.signed_storage_url', lambda *a: 'https://offline.invalid/video')
     assert client.get(f'/v1/byop/jobs/{jid}/video', headers=headers).json()['url'] == 'https://offline.invalid/video'
     disconnected = client.post(f'/v1/byop/credentials/{cid}/disconnect', headers=headers)
     assert disconnected.status_code == 200 and not disconnected.json()['upstream_revocation_confirmed']

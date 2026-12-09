@@ -265,7 +265,7 @@ def render_job(job_id: UUID, authorization: str | None = Header(default=None), f
 @router.get("/jobs/{job_id}/video")
 def video(job_id: UUID, authorization: str | None = Header(default=None), flow=Depends(get_flow)):
     from .asset_provider import require_ceo_render_provenance
-    from .publora_publishing import _signed_storage_url
+    from .private_storage import signed_storage_url
     current = flow.job(flow.authenticate(authorization), str(job_id))
     if current["status"] != "READY_TO_PUBLISH":
         raise HTTPException(409, "Render unavailable")
@@ -273,7 +273,7 @@ def video(job_id: UUID, authorization: str | None = Header(default=None), flow=D
         require_ceo_render_provenance(current)
     except ValueError:
         raise HTTPException(409, "Render provenance invalid") from None
-    return {"url": _signed_storage_url("content-video", current["video_storage_path"])}
+    return {"url": signed_storage_url("content-video", current["video_storage_path"])}
 
 
 @router.get("/jobs/{job_id}/export")

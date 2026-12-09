@@ -133,7 +133,6 @@ def test_content_job_mock_ceo_attachment_and_review_output(offline, monkeypatch)
     def signed_url(bucket, path):
         assert bucket == "content-assets" and path == package["asset_storage_path"]
         return "https://offline.invalid/cover.png"
-    monkeypatch.setattr(publora_publishing, "_signed_storage_url", signed_url)
     monkeypatch.setattr(content_jobs_api, "_signed_storage_url", signed_url)
     assert content_jobs_api.get_asset_preview(job["id"], "offline-session") == {
         "url": "https://offline.invalid/cover.png", "media_type": "image",
