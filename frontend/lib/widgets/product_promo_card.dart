@@ -76,6 +76,24 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
         (_promo!['brief'] as Map)['source_sha256'] as String, original: true);
   }
 
+  Future<void> _refreshRender() async {
+    final job = await widget.service.promoAction(_path);
+    if (!mounted) return;
+    final refreshed = (job['content_package'] as Map)['local_promo'] as Map;
+    if (refreshed['output_sha256'] != _promo!['output_sha256']) {
+      await _clearPreview();
+      if (!mounted) return;
+    }
+    final brief = refreshed['brief'] as Map;
+    final previous = _promo!['brief'] as Map;
+    if (brief['revision'] != previous['revision']) _audio = null;
+    _accept(job);
+    if (brief['source_sha256'] != previous['source_sha256'] || _image == null) {
+      _image = null;
+      await _loadOriginal();
+    }
+  }
+
   Future<void> _clearPreview() async {
     final player = _player;
     _player = null; _previewHash = null;
@@ -203,6 +221,9 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
             await _clearPreview();
             _accept(await widget.service.promoAction('$_path/render', method: 'POST'));
           }, enabled: !_dirty && (p['storyboard_approval'] as Map?)?['approved'] == true),
+          if (p['state'] == 'RENDERING' ||
+              (p['storyboard_approval'] as Map?)?['approved'] == true)
+            button('Refresh render status', _refreshRender, enabled: !_dirty),
         ],
         if (ready) ...[
           button('Play current MP4 preview', _preview),

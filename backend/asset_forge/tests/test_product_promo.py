@@ -204,6 +204,85 @@ def test_atomic_claim_and_failed_render(setup, monkeypatch):
     assert client.get(path(job,'/video?export=true')).status_code==409
 
 
+@pytest.mark.parametrize("first_succeeds", [True, False])
+def test_expired_render_retry_fences_an_earlier_attempt(setup, monkeypatch, first_succeeds):
+    client, rows, _, _ = setup
+    job = approve_story(setup, create(setup))
+    now = 1000
+    monkeypatch.setattr(promo, "time", lambda: now)
+    entered = threading.Event()
+    release = threading.Event()
+    attempts = []
+
+    def render(source, audio, script, output, **kwargs):
+        attempts.append(output)
+        if len(attempts) == 1:
+            entered.set()
+            assert release.wait(10)
+            if not first_succeeds:
+                raise RuntimeError("Earlier attempt failed")
+            output.write_bytes(b"old video")
+        else:
+            output.write_bytes(b"recovered video")
+        return {"output_sha256": promo.sha(output.read_bytes())}
+
+    monkeypatch.setattr(promo, "render_local_video", render)
+    with ThreadPoolExecutor() as pool:
+        original = pool.submit(client.post, path(job, "/render"))
+        try:
+            assert entered.wait(10)
+            now += promo.RENDER_CLAIM_SECONDS - 1
+            active = client.post(path(job, "/render"))
+            assert active.status_code == 409
+            assert active.headers["Retry-After"] == "1"
+            assert client.put(path(job), json={**brief(), "expected_revision": 1}).status_code == 409
+            assert client.get(path(job, "/video")).status_code == 409
+
+            now += 1
+            recovered = client.post(path(job, "/render"))
+            assert recovered.status_code == 200, recovered.text
+        finally:
+            release.set()
+        assert original.result().status_code == (409 if first_succeeds else 422)
+
+    state = rows[job["id"]]["content_package"]["local_promo"]
+    assert len(attempts) == 2 and attempts[0] != attempts[1]
+    assert state["state"] == "READY" and "render_claim" not in state
+    assert state["artifact"] == attempts[1].name
+    assert client.get(path(job, "/video")).content == b"recovered video"
+    assert client.get(path(job, "/video?export=true")).status_code == 409
+
+
+def test_legacy_stranded_claim_can_be_retried(setup, monkeypatch):
+    client, rows, _, _ = setup
+    job = approve_story(setup, create(setup))
+    rows[job["id"]]["content_package"]["local_promo"]["state"] = "RENDERING"
+
+    def render(source, audio, script, output, **kwargs):
+        output.write_bytes(b"legacy recovery")
+        return {"output_sha256": promo.sha(output.read_bytes())}
+
+    monkeypatch.setattr(promo, "render_local_video", render)
+    response = client.post(path(job, "/render"))
+    assert response.status_code == 200, response.text
+    assert client.get(path(job, "/video")).content == b"legacy recovery"
+
+
+def test_owner_can_revise_an_expired_render_without_using_old_media(setup, monkeypatch):
+    client, rows, _, _ = setup
+    job = approve_story(setup, create(setup))
+    now = 1000
+    monkeypatch.setattr(promo, "time", lambda: now)
+    stored = rows[job["id"]]["content_package"]["local_promo"]
+    stored.update(state="RENDERING", render_claim={"id": str(uuid4()), "expires_at": now})
+    revised = client.put(path(job), json={**brief(), "expected_revision": 1, "hook": "Updated hook"})
+    assert revised.status_code == 200, revised.text
+    state = revised.json()["content_package"]["local_promo"]
+    assert state["state"] == "DRAFT" and "render_claim" not in state
+    assert state["brief"]["revision"] == 2 and state["storyboard_approval"] is None
+    assert client.post(path(job, "/render")).status_code == 409
+
+
 def test_missing_media_root_releases_claim_for_explicit_retry(setup, monkeypatch):
     client, rows, _, root = setup
     job = approve_story(setup, create(setup))

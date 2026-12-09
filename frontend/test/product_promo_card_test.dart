@@ -214,6 +214,24 @@ void main() {
     });
   }
 
+  testWidgets('refreshing a pending render opens review without starting another render', (tester) async {
+    service.current = job(state: 'RENDERING');
+    await mount(tester);
+    expect(find.text('Revision 1 · RENDERING'), findsOneWidget);
+    expect(find.text('Play current MP4 preview'), findsNothing);
+
+    service.current = job();
+    await tap(tester, 'Refresh render status');
+    expect(find.text('Revision 1 · READY'), findsOneWidget);
+    expect(enabled(tester, 'Play current MP4 preview'), isTrue);
+    expect(enabled(tester, 'Save MP4'), isFalse);
+    expect(service.requests.last, {
+      'path': 'job/local-promo', 'method': 'GET', 'body': null,
+    });
+    expect(service.requests.every((request) => request['method'] == 'GET'), isTrue);
+    await close(tester);
+  });
+
   testWidgets('preview then explicit hash-bound approval enables save/share; reject disables export', (tester) async {
     await mount(tester);
     expect(enabled(tester, 'Approve final video'), isFalse);
