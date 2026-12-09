@@ -6,6 +6,7 @@ files, never public static assets. Deployment/storage migration is out of scope.
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
+from time import time
 from uuid import UUID, uuid4
 import base64
 import hashlib
@@ -22,6 +23,10 @@ from .owner_v2 import OwnerV2, Unauthorized, Unavailable
 from .product_grounding import validate_local_product, ProductGroundingError
 from .content_job_skill_adapter import product_promo_storyboard
 from .local_video import render_local_video
+
+# FFmpeg/ffprobe subprocess timeouts total at most 450 seconds for Product Promo.
+# Leave additional time for local I/O and committing the result before retry.
+RENDER_CLAIM_SECONDS = 600
 
 
 class Fact(BaseModel):
@@ -126,14 +131,32 @@ def update(patch, authorization, job, promo, *, grounding=None, **fields):
     return patch(job["id"], {"content_package": package, **fields}, expected=job)
 
 
+def require_render_available(promo):
+    if promo["state"] != "RENDERING":
+        return
+    if "render_claim" not in promo:
+        # Legacy rows have no expiry. Replacing the package via CAS fences the
+        # old claim, whose original package can no longer finalize any output.
+        return
+    claim = promo["render_claim"]
+    if not isinstance(claim, dict) or type(claim.get("expires_at")) is not int:
+        raise HTTPException(409, "Render claim could not be verified")
+    remaining = claim["expires_at"] - int(time())
+    if remaining > 0:
+        raise HTTPException(
+            409, "Render in progress; refresh or retry after the claim expires",
+            headers={"Retry-After": str(remaining)},
+        )
+
+
 def prepare(request, patch, authorization, body, job_id=None):
     principal = owner(authorization)
     job = get_job(request, authorization, job_id) if job_id else None
     previous = job["content_package"]["local_promo"] if job else None
     if body.expected_revision != (previous["brief"]["revision"] if previous else 0):
         raise HTTPException(409, "Refresh the Content Job revision")
-    if previous and previous["state"] == "RENDERING":
-        raise HTTPException(409, "Render in progress")
+    if previous:
+        require_render_available(previous)
     facts = [fact.model_dump() for fact in body.facts]
     try:
         grounding = validate_local_product(body.canonical_title, body.claims, facts)
@@ -211,13 +234,19 @@ def render(request, patch, authorization, job_id):
     if promo["state"] == "READY":
         artifact(request, authorization, job_id, export=False)
         return job
-    if promo["state"] == "RENDERING":
-        raise HTTPException(409, "Render already claimed; refresh, do not duplicate")
-    promo["state"] = "RENDERING"
+    require_render_available(promo)
+    attempt = str(uuid4())
+    expires_at = int(time()) + RENDER_CLAIM_SECONDS
+    promo.update(
+        state="RENDERING", render_claim={"id": attempt, "expires_at": expires_at},
+        artifact=None, final_review=None,
+    )
+    promo.pop("output_sha256", None)
+    promo.pop("qa", None)
     claimed = update(patch, authorization, job, promo)
     try:
         root = media_dir(job["content_package"]["local_owner_id"], job_id)
-        output = root / (str(uuid4()) + ".mp4")
+        output = root / f"{attempt}.mp4"
         audio = root / promo["audio"] if promo.get("audio") else None
         expected_audio_hash = promo["brief"]["audio_sha256"]
         if bool(audio) != bool(expected_audio_hash):
@@ -225,16 +254,22 @@ def render(request, patch, authorization, job_id):
         qa = render_local_video(root / promo["original"], audio, "", output,
                                 profile="product_promo_v1", storyboard=promo["storyboard"],
                                 expected_narration_sha256=expected_audio_hash)
+        if int(time()) >= expires_at:
+            raise HTTPException(409, "Render claim expired; retry explicitly")
+        promo.pop("render_claim")
         promo.update(state="READY", artifact=output.name, output_sha256=qa["output_sha256"],
                      final_review=None, qa=qa)
         return update(patch, authorization, claimed, promo, status="READY_FOR_REVIEW", render_qa=qa)
     except Exception as exc:
         # No provider retry, no approved artifact overwrite, no partial export.
+        promo.pop("render_claim", None)
+        promo.pop("output_sha256", None)
+        promo.pop("qa", None)
         promo.update(state="FAILED", artifact=None, final_review=None)
         try:
             update(patch, authorization, claimed, promo)
         except Exception:
-            pass  # An unconfirmed claim remains blocked, never treated as READY.
+            pass  # Another claim may own the row. An abandoned claim can expire.
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(422, "Local render failed; check image/audio and retry explicitly") from None
