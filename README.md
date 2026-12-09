@@ -82,6 +82,29 @@ Implemented does not automatically mean the complete commercial workflow has bee
 
 ---
 
+## Reuse the offline video renderer
+
+With `backend/asset_forge` on `PYTHONPATH`, import the local renderer from another
+Python project. It requires Pillow, FFmpeg, and ffprobe. Pass trusted local media
+and a new MP4 path in an existing directory.
+
+```python
+from pathlib import Path
+
+from backend.local_video import render_local_video
+
+qa = render_local_video(
+    Path("clip.mp4"), Path("narration.wav"), "Subtitle text",
+    Path("review.mp4"), apply_branding=False,
+)
+print(qa["output_sha256"])
+```
+
+The renderer preserves video duration by default, pads shorter narration with
+silence, and returns the rendered file's SHA-256 for review. The SoloForge
+Content Job worker retains its voiceover duration policy and branding, and
+Product Promo uses the same module with its approved storyboard.
+
 # 🌼 Pollinations Integration
 
 SoloForge AI integrates with [Pollinations.ai](https://pollinations.ai) for authenticated AI generation.

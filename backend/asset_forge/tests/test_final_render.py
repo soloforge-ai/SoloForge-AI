@@ -9,8 +9,8 @@ import urllib.request
 import pytest
 from PIL import Image
 
-from backend import final_render
-from backend.final_render import (
+from backend import final_render, local_video
+from backend.local_video import (
     SubtitleCue, _split_script, _write_srt, _write_subtitle_cues, render_local_video,
 )
 
@@ -100,6 +100,23 @@ def test_duration_mismatch_preserves_original_and_existing_output(compose_media,
     assert output.read_bytes() == b"previous approved output"
 
 
+def test_other_project_can_render_without_soloforge_brand(compose_media, tmp_path, monkeypatch):
+    video, audio, _ = compose_media
+    monkeypatch.setenv("SOLOFORGE_VIDEO_BRAND_FONT_SIZE", "unused-by-this-project")
+    output = tmp_path / "other-project.mp4"
+    qa = render_local_video(video, audio, "Example subtitle", output, apply_branding=False)
+    assert qa["brand_applied"] is False
+    assert "brand_text" not in qa and "brand_stamp_version" not in qa
+    assert qa["output_sha256"] == digest(output)
+    frame = subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-ss", "9", "-i", str(output),
+        "-vf", "crop=314:90:400:1180", "-frames:v", "1", "-pix_fmt", "gray",
+        "-f", "rawvideo", "-",
+    ], check=True, capture_output=True, timeout=30)
+    assert len(frame.stdout) == 314 * 90
+    assert max(frame.stdout) < 32
+
+
 def test_inputs_cannot_be_output_and_missing_stream_is_rejected(compose_media, tmp_path):
     video, audio, _ = compose_media
     before = digest(video)
@@ -125,13 +142,13 @@ def test_corrupt_input_cannot_produce_an_export(compose_media, tmp_path):
 def test_failed_output_qa_is_never_exported(compose_media, tmp_path, monkeypatch, fault):
     video, audio, _ = compose_media
     before = digest(video), digest(audio)
-    probe = final_render._probe_media
+    probe = local_video._probe_media
     def invalid_output(path, kind):
         result = probe(path, kind)
         if path.name == "final.mp4" and kind == "audio":
             result["codec_name" if fault == "codec" else "duration_sec"] = "mp3" if fault == "codec" else 2
         return result
-    monkeypatch.setattr(final_render, "_probe_media", invalid_output)
+    monkeypatch.setattr(local_video, "_probe_media", invalid_output)
     output = tmp_path / "export.mp4"
     with pytest.raises(RuntimeError, match="render contract"):
         render_local_video(video, audio, "ทดสอบ", output)
@@ -170,7 +187,7 @@ def test_decode_failure_does_not_publish_partial_output(compose_media, tmp_path,
         return run(args, **kwargs)
     output = tmp_path / "failed.mp4"
     with monkeypatch.context() as scoped:
-        scoped.setattr(final_render.subprocess, "run", fail_decode)
+        scoped.setattr(local_video.subprocess, "run", fail_decode)
         with pytest.raises(subprocess.CalledProcessError):
             render_local_video(video, audio, "ทดสอบ", output)
     assert not output.exists() and (digest(video), digest(audio)) == before

@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 import pytest
 
-from backend import content_jobs_api as api, product_promo as promo, final_render, owner_v2, publishing_api
+from backend import content_jobs_api as api, product_promo as promo, local_video, owner_v2, publishing_api
 
 OWNER = '11111111-1111-4111-8111-111111111111'
 OTHER = '22222222-2222-4222-8222-222222222222'
@@ -137,7 +137,7 @@ def test_complete_silent_vertical_slice(setup):
     assert client.post(path(job, '/review'), json=review).status_code == 200
     export = client.get(path(job, '/video?export=true')); assert export.content == preview.content
     proof = root/'reviewed-product-promo.mp4'; proof.write_bytes(export.content)
-    video = final_render._probe_media(proof, 'video')
+    video = local_video._probe_media(proof, 'video')
     assert (video['width'],video['height'],video['codec_name'],video['pix_fmt']) == (1080,1920,'h264','yuv420p')
     assert abs(video['duration_sec']-15) <= 1/30
     # Real sampled frames: full red product perimeter remains present; copy and brand are visible.
@@ -204,7 +204,44 @@ def test_atomic_claim_and_failed_render(setup, monkeypatch):
     assert client.get(path(job,'/video?export=true')).status_code==409
 
 
-def test_local_audio_and_source_tampering(setup):
+def test_missing_media_root_releases_claim_for_explicit_retry(setup, monkeypatch):
+    client, rows, _, root = setup
+    job = approve_story(setup, create(setup))
+    monkeypatch.delenv("SOLOFORGE_PROMO_LOCAL_ROOT")
+    assert client.post(path(job, "/render")).status_code == 503
+    assert rows[job["id"]]["content_package"]["local_promo"]["state"] == "FAILED"
+
+    def render(source, audio, script, output, **kwargs):
+        output.write_bytes(b"recovered-render")
+        return {"output_sha256": promo.sha(output.read_bytes())}
+
+    monkeypatch.setenv("SOLOFORGE_PROMO_LOCAL_ROOT", str(root / "media"))
+    monkeypatch.setattr(promo, "render_local_video", render)
+    assert client.post(path(job, "/render")).status_code == 200
+
+
+@pytest.mark.parametrize("mutation", ["missing", "replaced"])
+def test_approved_narration_cannot_be_removed_or_replaced(setup, monkeypatch, mutation):
+    client, rows, _, root = setup
+    job = approve_story(setup, create(setup, {
+        **brief(), "audio_base64": base64.b64encode(b"approved fixture").decode(),
+    }))
+    stored = rows[job["id"]]["content_package"]["local_promo"]
+    if mutation == "missing":
+        stored["audio"] = None
+    else:
+        (root / "media" / OWNER / job["id"] / stored["audio"]).write_bytes(b"replacement")
+
+    def never_probe(*args, **kwargs):
+        pytest.fail("Unapproved narration reached FFmpeg")
+
+    monkeypatch.setattr(local_video, "_probe_media", never_probe)
+    assert client.post(path(job, "/render")).status_code == 422
+    assert rows[job["id"]]["content_package"]["local_promo"]["state"] == "FAILED"
+    assert client.get(path(job, "/video")).status_code == 409
+
+
+def test_local_audio_and_source_tampering(setup, monkeypatch):
     client, rows, _, root = setup
     audio = root/'voice.wav'
     with wave.open(str(audio),'wb') as wav:
@@ -212,6 +249,24 @@ def test_local_audio_and_source_tampering(setup):
         wav.writeframes(b''.join(struct.pack('<h', int(8000*math.sin(2*math.pi*440*i/16000))) for i in range(16000)))
     job = create(setup,{**brief(),'audio_base64':base64.b64encode(audio.read_bytes()).decode()})
     approve_story(setup,job)
+    promo_data = job["content_package"]["local_promo"]
+    stored_audio = root / "media" / OWNER / job["id"] / promo_data["audio"]
+    approved_audio = audio.read_bytes()
+    run = subprocess.run
+
+    def replace_audio_during_encode(command, **kwargs):
+        if command[0] == "ffmpeg" and "-vf" in command:
+            encoder_input = Path(command[command.index("-vf") - 1])
+            assert encoder_input != stored_audio
+            stored_audio.write_bytes(b"temporary replacement")
+            try:
+                assert encoder_input.read_bytes() == approved_audio
+                return run(command, **kwargs)
+            finally:
+                stored_audio.write_bytes(approved_audio)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(local_video.subprocess, "run", replace_audio_during_encode)
     r=client.post(path(job,'/render')); assert r.status_code==200,r.text
     p=r.json()['content_package']['local_promo']; assert p['qa']['narration_sha256']
     preview = client.get(path(job, '/video')); assert preview.status_code == 200

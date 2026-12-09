@@ -21,7 +21,7 @@ from PIL import Image
 from .owner_v2 import OwnerV2, Unauthorized, Unavailable
 from .product_grounding import validate_local_product, ProductGroundingError
 from .content_job_skill_adapter import product_promo_storyboard
-from .final_render import render_local_video
+from .local_video import render_local_video
 
 
 class Fact(BaseModel):
@@ -205,7 +205,8 @@ def render(request, patch, authorization, job_id):
     if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
         raise HTTPException(409, "Input snapshot changed")
     approval = promo.get("storyboard_approval") or {}
-    if not approval.get("approved") or approval.get("sha256") != promo["snapshot_sha256"]:
+    if (not approval.get("approved") or approval.get("sha256") != promo["snapshot_sha256"]
+            or approval.get("revision") != promo["brief"]["revision"]):
         raise HTTPException(409, "Approve current storyboard first")
     if promo["state"] == "READY":
         artifact(request, authorization, job_id, export=False)
@@ -214,14 +215,16 @@ def render(request, patch, authorization, job_id):
         raise HTTPException(409, "Render already claimed; refresh, do not duplicate")
     promo["state"] = "RENDERING"
     claimed = update(patch, authorization, job, promo)
-    root = media_dir(job["content_package"]["local_owner_id"], job_id)
-    output = root / (str(uuid4()) + ".mp4")
     try:
+        root = media_dir(job["content_package"]["local_owner_id"], job_id)
+        output = root / (str(uuid4()) + ".mp4")
         audio = root / promo["audio"] if promo.get("audio") else None
-        if audio and sha(audio.read_bytes()) != promo["brief"]["audio_sha256"]:
-            raise ValueError("Narration hash changed")
+        expected_audio_hash = promo["brief"]["audio_sha256"]
+        if bool(audio) != bool(expected_audio_hash):
+            raise ValueError("Narration does not match approved brief")
         qa = render_local_video(root / promo["original"], audio, "", output,
-                                profile="product_promo_v1", storyboard=promo["storyboard"])
+                                profile="product_promo_v1", storyboard=promo["storyboard"],
+                                expected_narration_sha256=expected_audio_hash)
         promo.update(state="READY", artifact=output.name, output_sha256=qa["output_sha256"],
                      final_review=None, qa=qa)
         return update(patch, authorization, claimed, promo, status="READY_FOR_REVIEW", render_qa=qa)
@@ -250,17 +253,19 @@ def artifact(request, authorization, job_id, export):
     if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
         raise HTTPException(409, "Input snapshot changed")
     approval = promo.get("storyboard_approval") or {}
-    if promo["state"] != "READY" or not approval.get("approved") or approval.get("sha256") != promo["snapshot_sha256"]:
+    if (promo["state"] != "READY" or not approval.get("approved")
+            or approval.get("sha256") != promo["snapshot_sha256"]
+            or approval.get("revision") != promo["brief"]["revision"]):
         raise HTTPException(409, "Current approved render unavailable")
-    if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
-        raise HTTPException(409, "Input snapshot changed")
     root = media_dir(job["content_package"]["local_owner_id"], job_id)
-    if promo.get("audio") and sha(_read_review_media(root / promo["audio"])) != promo["brief"]["audio_sha256"]:
+    expected_audio_hash = promo["brief"]["audio_sha256"]
+    actual_audio_hash = sha(_read_review_media(root / promo["audio"])) if promo.get("audio") else None
+    if actual_audio_hash != expected_audio_hash:
         raise HTTPException(409, "Narration changed")
     if sha(_read_review_media(root / promo["original"])) != promo["brief"]["source_sha256"]:
         raise HTTPException(409, "Product source changed")
     name = promo.get("artifact", "")
-    if not re.fullmatch(r"[0-9a-f-]{36}\.mp4", name):
+    if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f-]{36}\.mp4", name):
         raise HTTPException(409, "Invalid artifact")
     data = _read_review_media(root / name)
     if sha(data) != promo.get("output_sha256"):
