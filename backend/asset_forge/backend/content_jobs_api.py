@@ -9,6 +9,7 @@ import urllib.parse
 
 from fastapi.responses import Response
 from backend import product_promo as promo
+from backend import production_intent as intent
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -119,7 +120,8 @@ def _get_row(job_id: str) -> dict[str, object]:
         "GET",
         f"content_jobs?id=eq.{encoded}&select={_FIELDS}&limit=1",
     ) or []
-    if not rows or any((rows[0].get("content_package") or {}).get(key) for key in ("byop_principal", "local_promo")):
+    if not rows or any((rows[0].get("content_package") or {}).get(key)
+                       for key in ("byop_principal", "local_promo", "production_intent")):
         raise HTTPException(status_code=404, detail="Content job not found")
     return dict(rows[0])
 
@@ -277,7 +279,8 @@ def list_content_jobs(
     _require_session(authorization)
     rows = _supabase_request(
         "GET",
-        f"content_jobs?select={_FIELDS}&content_package->>byop_principal=is.null&content_package->>local_promo=is.null&order=created_at.desc&limit={limit}",
+        f"content_jobs?select={_FIELDS}&content_package->>byop_principal=is.null"
+        f"&content_package->>local_promo=is.null&content_package->>production_intent=is.null&order=created_at.desc&limit={limit}",
     ) or []
     return {"items": rows}
 
@@ -660,6 +663,32 @@ def regenerate_content_job(
     return selected
 
 
+@router.post("/intent/analyze", dependencies=[Depends(intent.require_enabled)])
+def analyze_intent(body: intent.Intake, authorization: str | None = Header(default=None)):
+    promo.owner(authorization)
+    return intent.suggestions(body)
+
+
+@router.post("/intent/produce", dependencies=[Depends(intent.require_enabled)])
+def produce_intent(body: intent.Intake, authorization: str | None = Header(default=None)):
+    owner_id = promo.owner(authorization)
+    return intent.produce(_supabase_request, _patch_job, authorization, owner_id, body)
+
+
+@router.get("/intent/jobs", dependencies=[Depends(intent.require_enabled)])
+def list_intent_jobs(authorization: str | None = Header(default=None)):
+    return intent.list_jobs(_supabase_request, promo.owner(authorization))
+
+
+@router.get("/{job_id}/intent/image", dependencies=[Depends(intent.require_enabled)])
+def export_intent_image(job_id: str, authorization: str | None = Header(default=None)):
+    data, digest = intent.image_artifact(_supabase_request, authorization, job_id)
+    return Response(data, media_type="image/png", headers={
+        "Cache-Control": "no-store", "X-Content-SHA256": digest,
+        "Content-Disposition": 'attachment; filename="product-review.png"',
+    })
+
+
 @router.post("/local-promo", dependencies=[Depends(promo.require_enabled)])
 def create_local_promo(body: promo.PromoBrief, authorization: str | None = Header(default=None)):
     return promo.prepare(_supabase_request, _patch_job, authorization, body)
@@ -677,11 +706,19 @@ def revise_local_promo(job_id: str, body: promo.PromoBrief, authorization: str |
 
 @router.post("/{job_id}/local-promo/storyboard-review", dependencies=[Depends(promo.require_enabled)])
 def review_local_storyboard(job_id: str, body: promo.PromoDecision, authorization: str | None = Header(default=None)):
-    return promo.decide(_supabase_request, _patch_job, authorization, job_id, body)
+    enrolled = promo.get_job(_supabase_request, authorization, job_id)["content_package"].get("production_intent")
+    if enrolled:
+        intent.require_enabled()
+    job = promo.decide(_supabase_request, _patch_job, authorization, job_id, body)
+    if enrolled and body.approved:
+        return promo.render(_supabase_request, _patch_job, authorization, job_id)
+    return job
 
 
 @router.post("/{job_id}/local-promo/render", dependencies=[Depends(promo.require_enabled)])
 def render_local_promo(job_id: str, authorization: str | None = Header(default=None)):
+    if promo.get_job(_supabase_request, authorization, job_id)["content_package"].get("production_intent"):
+        intent.require_enabled()
     return promo.render(_supabase_request, _patch_job, authorization, job_id)
 
 
@@ -703,7 +740,8 @@ def local_promo_video(job_id: str, export: bool = False, authorization: str | No
 def list_local_promos(authorization: str | None = Header(default=None)):
     principal = promo.owner(authorization)
     rows = _supabase_request("GET", "content_jobs?select=" + _FIELDS
-        + "&content_package->>local_owner_id=eq." + principal + "&order=created_at.desc&limit=50") or []
+        + "&content_package->>local_owner_id=eq." + principal
+        + "&content_package->>local_promo=not.is.null&order=created_at.desc&limit=50") or []
     return {"items": rows}
 
 

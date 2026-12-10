@@ -54,6 +54,7 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
   Map<String, dynamic>? get _promo => _job == null ? null :
       Map<String, dynamic>.from((_job!['content_package'] as Map)['local_promo'] as Map);
   String get _path => '${_job!['id']}/local-promo';
+  bool get _intentJob => (_job?['content_package'] as Map?)?.containsKey('production_intent') == true;
 
   @override
   void initState() {
@@ -240,31 +241,38 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
             await _loadOriginal();
           }); } },
         ),
-        for (final entry in [(_title, 'Product name'), (_hook, 'Hook'),
-          (_claim, 'Supported claims (one per line, up to 3)'),
-          (_evidence, 'Evidence checked by you (label, specification or source)'), (_cta, 'CTA')])
-          Padding(padding: const EdgeInsets.only(top: 8), child: TextField(controller: entry.$1,
-            enabled: !_busy, onChanged: (_) => setState(() => _dirty = true), maxLines: entry.$1 == _claim ? 3 : 1,
-            decoration: InputDecoration(labelText: entry.$2))),
-        Wrap(spacing: 8, children: [
-          button(_image == null ? 'Choose original image' : 'Replace selected image', () => _pick(false)),
-          button(_audio == null ? 'Optional local narration' : 'Replace narration', () => _pick(true)),
-          button('Use silence', () async { _audio = null; _dirty = true; }),
-        ]),
-        button(_job == null ? 'Create storyboard' : 'Save new revision (clears approvals)', _save),
+        if (!_intentJob) ...[
+          for (final entry in [(_title, 'Product name'), (_hook, 'Hook'),
+            (_claim, 'Supported claims (one per line, up to 3)'),
+            (_evidence, 'Evidence checked by you (label, specification or source)'), (_cta, 'CTA')])
+            Padding(padding: const EdgeInsets.only(top: 8), child: TextField(controller: entry.$1,
+              enabled: !_busy, onChanged: (_) => setState(() => _dirty = true), maxLines: entry.$1 == _claim ? 3 : 1,
+              decoration: InputDecoration(labelText: entry.$2))),
+          Wrap(spacing: 8, children: [
+            button(_image == null ? 'Choose original image' : 'Replace selected image', () => _pick(false)),
+            button(_audio == null ? 'Optional local narration' : 'Replace narration', () => _pick(true)),
+            button('Use silence', () async { _audio = null; _dirty = true; }),
+          ]),
+          button(_job == null ? 'Create storyboard' : 'Save new revision (clears approvals)', _save),
+        ],
         if (p != null) ...[
           Text('Revision ${(p['brief'] as Map)['revision']} · ${p['state']}'),
-          const Text('Review the saved storyboard below; unsaved form edits are not included.'),
+          if (!_intentJob)
+            const Text('Review the saved storyboard below; unsaved form edits are not included.'),
           if (_image != null) SizedBox(height: 180, child: Image.memory(_image!, fit: BoxFit.contain)),
           for (final scene in (p['storyboard'] as Map)['scenes'] as List)
             ListTile(title: Text('${scene['start']}–${scene['end']}s · ${scene['role']}'),
                 subtitle: Text(scene['text'] as String)),
-          button('Approve saved storyboard and claims', () => _review(finalVideo: false, approved: true), enabled: !_dirty && _image != null),
-          button('Render locally', () async {
+          if (!_intentJob || (p['storyboard_approval'] as Map?)?['approved'] != true)
+            button(_intentJob ? 'Approve storyboard and render' : 'Approve saved storyboard and claims',
+              () => _review(finalVideo: false, approved: true), enabled: !_dirty && _image != null),
+          if (!_intentJob || ['FAILED', 'RENDERING', 'DRAFT'].contains(p['state']) &&
+              (p['storyboard_approval'] as Map?)?['approved'] == true)
+          button(_intentJob ? 'Retry interrupted render' : 'Render locally', () async {
             await _clearPreview();
             _accept(await widget.service.promoAction('$_path/render', method: 'POST'));
           }, enabled: !_dirty && (p['storyboard_approval'] as Map?)?['approved'] == true),
-          if (p['state'] == 'RENDERING' ||
+          if (_intentJob || p['state'] == 'RENDERING' ||
               (p['storyboard_approval'] as Map?)?['approved'] == true)
             button('Refresh render status', _refreshRender, enabled: !_dirty),
         ],
@@ -280,7 +288,7 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
             button('Approve final video', () => _review(finalVideo: true, approved: true), enabled: !_dirty && _previewHash != null),
             button('Reject final video', () => _review(finalVideo: true, approved: false), enabled: !_dirty && _previewHash != null),
             button('Save MP4', () => _export(false), enabled: !_dirty && reviewed),
-            button('Share MP4', () => _export(true), enabled: !_dirty && reviewed),
+            if (!_intentJob) button('Share MP4', () => _export(true), enabled: !_dirty && reviewed),
           ]),
         ],
         if (_busy) const LinearProgressIndicator(),
