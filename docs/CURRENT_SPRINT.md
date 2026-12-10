@@ -1,5 +1,11 @@
 # SoloForge AI Current Work
 
+## Owner decision — Publora retired
+
+The active content workflow ends with reviewed output and local Save / Export.
+Historical publication events, metrics, schema, and migrations remain available.
+Older sprint notes about Publora describe past work.
+
 > Human-maintained source of truth for owner-approved priorities and closure decisions.
 >
 > This file MUST NOT be overwritten by Project Scanner output.

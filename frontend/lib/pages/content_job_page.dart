@@ -588,11 +588,6 @@ class _ContentJobPageState extends State<ContentJobPage> {
                 busy: _busy,
                 onResolve: _resolveProduct,
               ),
-            if (_job.publoraPostId != null)
-              _ReadOnlySection(
-                title: 'Publora Post',
-                value: _job.publoraPostId,
-              ),
             if (_job.scheduledTime != null)
               _ReadOnlySection(
                 title: 'Scheduled',

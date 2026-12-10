@@ -10,8 +10,6 @@ MIGRATED_MODULES = [
     "backend/asset_forge/backend/content_jobs_api.py",
     "backend/asset_forge/backend/content_router.py",
     "backend/asset_forge/backend/content_asset_generation.py",
-    "backend/asset_forge/backend/publishing_api.py",
-    "backend/asset_forge/backend/publora_publishing.py",
     "backend/asset_forge/backend/sales_inbox.py",
     "backend/asset_forge/backend/sales_sender.py",
     "backend/asset_forge/backend/content_generation.py",

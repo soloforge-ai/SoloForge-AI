@@ -109,7 +109,7 @@ class JobQueuePresentation {
       'FINAL_RENDERING': 'Final Rendering',
       'RENDERING': 'Rendering',
       'RENDER_FAILED': 'Render Failed',
-      'READY_TO_PUBLISH': 'Ready to Publish',
+      'READY_TO_PUBLISH': 'Ready for Export',
       'PUBLISHING': 'Publishing',
       'PUBLISHED': 'Published',
       'GENERATION_FAILED': 'Generation Failed',

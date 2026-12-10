@@ -102,9 +102,8 @@ Idea
 → Asset Generation
 → SoloForge Branding
 → TTS / Final Render when required
-→ Ready to Publish
-→ Publora
-→ Real Published Post
+→ Reviewable Output
+→ Local Save / Export
 ```
 
 ## E2E Evidence Requirements
@@ -122,9 +121,9 @@ Record at minimum:
 - storage path or generated media reference
 - branding metadata
 - audio/render state if required
-- Publora post/group ID
-- publishing status
-- real destination evidence
+- export artifact path / file reference
+- local export verification
+- local file-open / download evidence
 
 ## E2E Success Condition
 
@@ -136,7 +135,7 @@ Green unit tests, APK builds, or backend health checks are necessary supporting 
 
 # AFTER E2E — Idea #003 Validation Loop
 
-Once the publishing path is proven, SoloForge shifts from a content-production-only model toward a demand-validation model.
+Once the content-production and local-export path is proven, SoloForge shifts toward a demand-validation model.
 
 Approved business process:
 
@@ -232,7 +231,6 @@ The following foundations should be preserved unless an E2E blocker requires a t
 - TTS / audio generation
 - subtitle / final render pipeline
 - Supabase runtime persistence / storage
-- Publora integration
 - analytics / performance foundations
 - retained Telegram integrations
 - Android APK CI
@@ -245,11 +243,11 @@ The following foundations should be preserved unless an E2E blocker requires a t
 
 Do not promote these to fully production-proven status before the current E2E milestone:
 
-- continuous Idea → Publish orchestration
+- continuous Idea → Export orchestration
 - live AI provider execution within the exact E2E route
 - complete worker progression for a real job
-- real Publora publication from that job
-- real destination publication confirmation
+- real local export from that job
+- successful file-open / download confirmation
 - closed-loop performance learning
 - unattended 24/7 content operation
 

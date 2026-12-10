@@ -13,7 +13,6 @@ class AnalyticsPage extends StatefulWidget {
 class _AnalyticsPageState extends State<AnalyticsPage> {
   final ContentJobService _service = ContentJobService();
   ContentAnalyticsSummary? _summary;
-  List<AnalyticsProviderCapability> _providers = const [];
   bool _loading = true;
   String? _error;
 
@@ -30,16 +29,9 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
     });
     try {
       final summary = await _service.getAnalyticsSummary();
-      List<AnalyticsProviderCapability> providers = const [];
-      try {
-        providers = await _service.getAnalyticsProviders();
-      } catch (_) {
-        // Provider availability must not hide stored analytics.
-      }
       if (!mounted) return;
       setState(() {
         _summary = summary;
-        _providers = providers;
         _loading = false;
       });
     } catch (error) {
@@ -159,7 +151,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'Publishing performance',
+                                    'Publication history',
                                     style: TextStyle(
                                       fontWeight: FontWeight.w900,
                                       color: AshColors.boneWhite,
@@ -175,34 +167,6 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                                       height: 1.4,
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Analytics providers',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                      color: AshColors.boneWhite,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  if (_providers.isEmpty)
-                                    const Text(
-                                      'No connected publishing providers.',
-                                      style: TextStyle(color: AshColors.smokeSilver),
-                                    )
-                                  else
-                                    ..._providers.map(
-                                      (provider) => _ProviderRow(provider: provider),
-                                    ),
                                 ],
                               ),
                             ),
@@ -315,40 +279,6 @@ class _BreakdownCard extends StatelessWidget {
               ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-
-class _ProviderRow extends StatelessWidget {
-  const _ProviderRow({required this.provider});
-
-  final AnalyticsProviderCapability provider;
-
-  @override
-  Widget build(BuildContext context) {
-    final metrics = provider.engagementMetrics == true
-        ? 'Metrics supported'
-        : provider.engagementMetrics == false
-            ? 'Metadata only'
-            : 'Metrics capability unknown';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Text(
-              '${provider.platform} · ${provider.username}',
-              style: const TextStyle(color: AshColors.smokeSilver),
-            ),
-          ),
-          Text(
-            metrics,
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-        ],
       ),
     );
   }

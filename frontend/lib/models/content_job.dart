@@ -27,7 +27,6 @@ class ContentJob {
     this.qaStatus,
     this.generatorProvider,
     this.generatorModel,
-    this.publoraPostId,
     this.publishedAt,
     this.videoStoragePath,
     this.generatedAt,
@@ -52,7 +51,6 @@ class ContentJob {
   final String publishStatus;
   final String? generatorProvider;
   final String? generatorModel;
-  final String? publoraPostId;
   final DateTime? publishedAt;
   final String? videoStoragePath;
   final DateTime? generatedAt;
@@ -177,7 +175,6 @@ class ContentJob {
       publishStatus: json['publish_status']?.toString() ?? 'PENDING',
       generatorProvider: json['generator_provider']?.toString(),
       generatorModel: json['generator_model']?.toString(),
-      publoraPostId: json['publora_post_id']?.toString(),
       publishedAt: _asDate(json['published_at']),
       videoStoragePath: json['video_storage_path']?.toString(),
       generatedAt: _asDate(json['generated_at']),
