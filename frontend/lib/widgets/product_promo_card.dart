@@ -242,18 +242,18 @@ class _ProductPromoCardState extends State<ProductPromoCard> {
           }); } },
         ),
         if (!_intentJob) ...[
-        for (final entry in [(_title, 'Product name'), (_hook, 'Hook'),
-          (_claim, 'Supported claims (one per line, up to 3)'),
-          (_evidence, 'Evidence checked by you (label, specification or source)'), (_cta, 'CTA')])
-          Padding(padding: const EdgeInsets.only(top: 8), child: TextField(controller: entry.$1,
-            enabled: !_busy, onChanged: (_) => setState(() => _dirty = true), maxLines: entry.$1 == _claim ? 3 : 1,
-            decoration: InputDecoration(labelText: entry.$2))),
-        Wrap(spacing: 8, children: [
-          button(_image == null ? 'Choose original image' : 'Replace selected image', () => _pick(false)),
-          button(_audio == null ? 'Optional local narration' : 'Replace narration', () => _pick(true)),
-          button('Use silence', () async { _audio = null; _dirty = true; }),
-        ]),
-        button(_job == null ? 'Create storyboard' : 'Save new revision (clears approvals)', _save),
+          for (final entry in [(_title, 'Product name'), (_hook, 'Hook'),
+            (_claim, 'Supported claims (one per line, up to 3)'),
+            (_evidence, 'Evidence checked by you (label, specification or source)'), (_cta, 'CTA')])
+            Padding(padding: const EdgeInsets.only(top: 8), child: TextField(controller: entry.$1,
+              enabled: !_busy, onChanged: (_) => setState(() => _dirty = true), maxLines: entry.$1 == _claim ? 3 : 1,
+              decoration: InputDecoration(labelText: entry.$2))),
+          Wrap(spacing: 8, children: [
+            button(_image == null ? 'Choose original image' : 'Replace selected image', () => _pick(false)),
+            button(_audio == null ? 'Optional local narration' : 'Replace narration', () => _pick(true)),
+            button('Use silence', () async { _audio = null; _dirty = true; }),
+          ]),
+          button(_job == null ? 'Create storyboard' : 'Save new revision (clears approvals)', _save),
         ],
         if (p != null) ...[
           Text('Revision ${(p['brief'] as Map)['revision']} · ${p['state']}'),

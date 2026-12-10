@@ -1,6 +1,5 @@
 """Owner-scoped intake and deterministic production for an explicit deliverable."""
 
-import base64
 from io import BytesIO
 import os
 from shutil import which
@@ -64,6 +63,14 @@ def require_enabled():
         raise HTTPException(404, "Intent-driven production unavailable")
 
 
+def _video_brief(body, photo):
+    return promo.PromoBrief(
+        canonical_title=body.title, hook=body.title,
+        cta="See product details", claims=[fact.text for fact in body.facts[:3]],
+        facts=body.facts, image_base64=photo.data_base64,
+    )
+
+
 def _delivery_reasons(body, command):
     reasons = []
     if command.output not in OUTPUTS:
@@ -78,7 +85,9 @@ def _delivery_reasons(body, command):
     elif command.output == "review_image" and command.no_price and not photo.price_free:
         reasons.append("PRICE_FREE_IMAGE_REQUIRED")
     try:
-        if promo.configured_store() == "local" and not os.getenv("SOLOFORGE_PROMO_LOCAL_ROOT"):
+        local = promo.configured_store() == "local"
+        settings = ("SOLOFORGE_PROMO_LOCAL_ROOT",) if local else ("SUPABASE_URL", "SUPABASE_SECRET_KEY")
+        if any(not os.getenv(setting, "").strip() for setting in settings):
             reasons.append("PRIVATE_STORAGE_UNAVAILABLE")
     except HTTPException:
         reasons.append("PRIVATE_STORAGE_UNAVAILABLE")
@@ -87,6 +96,11 @@ def _delivery_reasons(body, command):
             reasons.append("UNSUPPORTED_PRICE_CONSTRAINT")
         if not body.title or not body.title.strip() or not body.facts:
             reasons.append("GROUNDED_TITLE_AND_FACT_REQUIRED")
+        elif photo:
+            try:
+                promo.validate_brief(_video_brief(body, photo))
+            except HTTPException:
+                reasons.append("INVALID_PRODUCTION_INPUT")
         try:
             promo.require_enabled()
         except HTTPException:
@@ -109,24 +123,27 @@ def suggestions(body):
             reasons = ["INVALID_SOURCE_IMAGE"]
         return {"mode": "DIRECT", "command": body.command.model_dump(),
                 "availability": "BLOCKED" if reasons else "SUPPORTED", "reasons": reasons}
-    if body.kind == "quote" or (body.text.strip().startswith("“") and body.text.strip().endswith("”")):
+    stripped = body.text.strip()
+    if body.kind == "quote" or (stripped.startswith("“") and stripped.endswith("”")):
         options = [
             _choice(body, "quote_card", "Quote card", "Keep the excerpt verbatim and visibly attributed."),
             _choice(body, "quote_post", "Quote-led post", "Introduce the excerpt without adding invented source text."),
         ]
         source = {"quote": body.text, "reference": body.reference, "spoiler": body.spoiler}
-    elif (body.kind == "product" or body.title or body.facts
-          or any(item.role == "product_image" for item in body.attachments)):
-        options = [
-            _choice(body, "review_image", OUTPUTS["review_image"], "Show the original product clearly in one still."),
-            _choice(body, "affiliate_clip", OUTPUTS["affiliate_clip"], "Present supported claims in a short clip."),
-        ]
-        source = {"text": body.text}
     else:
-        options = [
-            _choice(body, option["id"], option["title"], option["reason"])
-            for option in recommend_formats(body.text)["options"]
-        ]
+        ranked = recommend_formats(body.text)
+        product_context = (body.kind == "product" or body.title or body.facts
+                           or stripped.startswith("สินค้า")
+                           or ranked["recommended_format"] == "promo_post"
+                           or any(item.role == "product_image" for item in body.attachments))
+        if product_context:
+            options = [
+                _choice(body, "review_image", OUTPUTS["review_image"], "Show the original product clearly in one still."),
+                _choice(body, "affiliate_clip", OUTPUTS["affiliate_clip"], "Present supported claims in a short clip."),
+            ]
+        else:
+            options = [_choice(body, option["id"], option["title"], option["reason"])
+                       for option in ranked["options"]]
         source = {"text": body.text}
     if any(option["availability"] == "SUPPORTED" for option in options) and not _valid_attachments(body):
         for option in options:
@@ -208,8 +225,7 @@ def produce(request, patch, authorization, owner_id, body):
         attachments = _attachment_bytes(body)
     except HTTPException:
         return {"state": "BLOCKED", "reasons": ["INVALID_SOURCE_IMAGE"]}
-    photo = next(data for file, data in zip(body.attachments, attachments, strict=True)
-                 if file.role == "product_image")
+    photo_index = next(i for i, file in enumerate(body.attachments) if file.role == "product_image")
     source = body.model_dump(mode="json", exclude={"command", "selection", "attachments"})
     source["attachments"] = [
         {"role": file.role, "name": file.name, "price_free": file.price_free, "sha256": promo.sha(data)}
@@ -239,14 +255,9 @@ def produce(request, patch, authorization, owner_id, body):
     context["snapshot_sha256"] = snapshot
     try:
         if command.output == "affiliate_clip":
-            brief = promo.PromoBrief(
-                canonical_title=body.title, hook=body.title,
-                cta="See product details", claims=[fact.text for fact in body.facts[:3]],
-                facts=body.facts, image_base64=base64.b64encode(photo).decode("ascii"),
-            )
-            promo.validate_brief(brief)
+            brief = _video_brief(body, body.attachments[photo_index])
         else:
-            png = _review_image(photo)
+            png = _review_image(attachments[photo_index])
 
         for ref, data in zip(source["attachments"], attachments, strict=True):
             ref["object"] = _store(mode, owner_id, job_id, data)

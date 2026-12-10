@@ -45,8 +45,16 @@ def test_product_recommendations_report_fit_separately_from_producibility(client
     assert {item["id"] for item in analysis["options"]} == {"review_image", "affiliate_clip"}
     assert all(item["reason"] and item["availability"] == "BLOCKED"
                and "PRODUCT_IMAGE_REQUIRED" in item["reasons"] for item in analysis["options"])
+    raw = client.post(INTENT + "/analyze", json={"text": "สินค้าแก้วเก็บความเย็น 500 มล."}).json()
+    assert {item["id"] for item in raw["options"]} == {"review_image", "affiliate_clip"}
     supplied = client.post(INTENT + "/analyze", json=product()).json()
     assert all(item["availability"] == "SUPPORTED" for item in supplied["options"])
+    invalid = product()
+    invalid["facts"][0]["text"] = "ความจุ 500 มล.\nไม่ควรใช้เป็นข้อความบนภาพ"
+    options = client.post(INTENT + "/analyze", json=invalid).json()["options"]
+    assert next(item for item in options if item["id"] == "affiliate_clip")["reasons"] == [
+        "INVALID_PRODUCTION_INPUT"
+    ]
     assert not rows
 
 
