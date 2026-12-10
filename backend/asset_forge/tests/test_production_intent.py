@@ -1,0 +1,160 @@
+"""Owner V2, immutable media and FFmpeg run locally; persistence is isolated."""
+import base64
+from io import BytesIO
+
+from PIL import Image
+import pytest
+
+from test_product_promo import OTHER, TOKEN, path, picture, setup  # noqa: F401
+from backend import content_jobs_api, product_promo as promo
+
+
+BASE = "/v1/content-jobs"
+INTENT = BASE + "/intent"
+
+
+@pytest.fixture
+def client_and_rows(setup, monkeypatch):
+    monkeypatch.setenv("SOLOFORGE_INTENT_PRODUCTION_ENABLED", "true")
+    return setup[0], setup[1]
+
+
+def product():
+    image = base64.b64encode(picture()).decode("ascii")
+    return {
+        "text": "ขวดตัวอย่าง ราคา 499 บาท",
+        "kind": "product",
+        "title": "ขวดตัวอย่าง",
+        "facts": [{"text": "ความจุ 500 มล.", "evidence": "Owner-checked label"}],
+        "links": ["https://example.test/product"],
+        "attachments": [
+            {"role": "product_image", "data_base64": image, "price_free": True},
+            {"role": "screenshot", "data_base64": image},
+        ],
+    }
+
+
+def test_product_recommendations_report_fit_separately_from_producibility(client_and_rows):
+    client, rows = client_and_rows
+    source = product()
+    source["attachments"] = []
+    response = client.post(INTENT + "/analyze", json=source)
+    assert response.status_code == 200
+    analysis = response.json()
+    assert analysis["mode"] == "SUGGEST"
+    assert {item["id"] for item in analysis["options"]} == {"review_image", "affiliate_clip"}
+    assert all(item["reason"] and item["availability"] == "BLOCKED"
+               and "PRODUCT_IMAGE_REQUIRED" in item["reasons"] for item in analysis["options"])
+    supplied = client.post(INTENT + "/analyze", json=product()).json()
+    assert all(item["availability"] == "SUPPORTED" for item in supplied["options"])
+    assert not rows
+
+
+def test_direct_price_free_image_overrides_video_prediction_and_exports_one_png(client_and_rows, monkeypatch):
+    monkeypatch.setattr(content_jobs_api, "_require_session", lambda _: None)
+    client, rows = client_and_rows
+    source = product()
+    command = {"output": "review_image", "quantity": 1, "no_price": True}
+    body = {**source, "command": command, "selection": "affiliate_clip"}
+    analyzed = client.post(INTENT + "/analyze", json=body).json()
+    assert analyzed["mode"] == "DIRECT" and "options" not in analyzed
+    result = client.post(INTENT + "/produce", json=body)
+    assert result.status_code == 200, result.text
+    job = result.json()
+    assert job["output"] == "review_image" and job["state"] == "EXPORT_AVAILABLE"
+    package = rows[job["job_id"]]["content_package"]
+    saved = package["production_intent"]
+    assert "local_promo" not in package and saved["command"] | command == saved["command"]
+    assert saved["source"]["text"] == source["text"] and saved["source"]["links"] == source["links"]
+    assert [f["role"] for f in saved["source"]["attachments"]] == ["product_image", "screenshot"]
+    assert all(f["object"] == f["sha256"] + ".source" for f in saved["source"]["attachments"])
+    assert client.post(INTENT + "/produce", json=body).json() == job
+    assert len(rows) == 1
+    image = client.get(f"{BASE}/{job['job_id']}/intent/image")
+    assert image.status_code == 200
+    assert image.headers["x-content-sha256"] == job["artifact_sha256"] == promo.sha(image.content)
+    with Image.open(BytesIO(image.content)) as media:
+        assert media.format == "PNG" and media.size == (1080, 1080)
+        assert media.n_frames == 1
+        assert media.getpixel((540, 540)) == (37, 116, 200)
+    assert client.get(f"{BASE}/{job['job_id']}").status_code == 404
+    assert client.get(f"{BASE}/{job['job_id']}/local-promo").status_code == 404
+    assert client.get(INTENT + "/jobs").json()["items"] == [job]
+
+
+def test_affiliate_selection_auto_renders_and_keeps_hash_bound_reviews(client_and_rows):
+    client, rows = client_and_rows
+    source = product()
+    production = client.post(INTENT + "/produce", json={**source, "selection": "affiliate_clip"})
+    assert production.status_code == 200, production.text
+    job = rows[production.json()["job_id"]]
+    assert production.json()["state"] == "REVIEW_REQUIRED"
+    package = job["content_package"]
+    storyboard = package["local_promo"]
+    assert package["production_intent"]["source"]["facts"] == source["facts"]
+    assert storyboard["brief"]["claims"] == [source["facts"][0]["text"]]
+    assert client.post(path(job, "/render")).status_code == 409
+    assert client.put(path(job), json={
+        "expected_revision": 1, "canonical_title": "wrong", "hook": "wrong", "cta": "wrong",
+        "claims": ["wrong"], "facts": [{"text": "wrong", "evidence": "wrong"}],
+        "image_base64": source["attachments"][0]["data_base64"],
+    }).status_code == 409
+    decision = {"revision": 1, "sha256": storyboard["snapshot_sha256"], "approved": True}
+    persisted = package["production_intent"]["source"]
+    persisted["text"] = "changed while reviewing"
+    assert client.post(path(job, "/storyboard-review"), json=decision).status_code == 409
+    persisted["text"] = source["text"]
+    rendered = client.post(path(job, "/storyboard-review"), json=decision)
+    assert rendered.status_code == 200, rendered.text
+    finished = rendered.json()["content_package"]
+    output = finished["local_promo"]
+    assert finished["production_intent"]["source"]["text"] == source["text"]
+    assert output["state"] == "READY" and output["qa"]["output_sha256"] == output["output_sha256"]
+    assert client.get(path(job, "/video?export=true")).status_code == 409
+    assert client.post(path(job, "/review"), json={
+        **decision, "sha256": output["output_sha256"],
+    }).status_code == 200
+    replay = client.post(path(job, "/storyboard-review"), json=decision)
+    assert replay.status_code == 200
+    assert replay.json()["content_package"]["local_promo"]["final_review"]["approved"] is True
+    rendered_bytes = client.get(path(job, "/video?export=true"))
+    assert rendered_bytes.status_code == 200 and rendered_bytes.content[4:8] == b"ftyp"
+    assert promo.sha(rendered_bytes.content) == output["output_sha256"]
+
+
+def test_quote_preserves_original_reference_and_unknown_spoiler_without_offering_fake_output(client_and_rows):
+    client, rows = client_and_rows
+    source = {"text": "  “คืนที่ไร้ดาว”\nบรรทัดสอง  ", "kind": "quote", "reference": "บทที่ 4"}
+    result = client.post(INTENT + "/analyze", json=source).json()
+    assert result["source"] == {"quote": source["text"], "reference": "บทที่ 4", "spoiler": "unknown"}
+    assert {item["id"] for item in result["options"]} == {"quote_card", "quote_post"}
+    assert all(item["availability"] == "BLOCKED" for item in result["options"])
+    assert not rows
+
+
+def test_unsupported_or_missing_inputs_fail_closed_before_persistence(client_and_rows):
+    client, rows = client_and_rows
+    command = {"output": "review_image", "requires_provider": True}
+    blocked = client.post(INTENT + "/produce", json={**product(), "command": command}).json()
+    assert blocked == {"state": "BLOCKED", "reasons": ["PROVIDER_EXECUTION_UNAVAILABLE"]}
+    source = product()
+    source["attachments"][0]["price_free"] = False
+    blocked = client.post(INTENT + "/produce", json={**source,
+        "command": {"output": "review_image", "no_price": True}, "selection": "affiliate_clip"}).json()
+    assert blocked == {"state": "BLOCKED", "reasons": ["PRICE_FREE_IMAGE_REQUIRED"]}
+    blocked = client.post(INTENT + "/produce", json={
+        **source, "command": {"output": "affiliate_clip", "quantity": 2}}).json()
+    assert blocked == {"state": "BLOCKED", "reasons": ["UNSUPPORTED_QUANTITY"]}
+    assert not rows
+
+
+def test_intent_gate_and_owner_identity(client_and_rows, setup, monkeypatch):
+    client, rows = client_and_rows
+    assert client.post(INTENT + "/analyze", json=product(), headers={"Authorization": "Bearer invalid"}).status_code == 401
+    job = client.post(INTENT + "/produce", json={**product(), "command": {"output": "review_image"}}).json()
+    setup[2]["owner_id"] = OTHER
+    assert client.get(f"{BASE}/{job['job_id']}/intent/image").status_code == 404
+    assert client.get(INTENT + "/jobs").json()["items"] == []
+    monkeypatch.delenv("SOLOFORGE_INTENT_PRODUCTION_ENABLED")
+    assert client.post(INTENT + "/produce", json=product(), headers={"Authorization": TOKEN}).status_code == 404
+    assert len(rows) == 1

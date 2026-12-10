@@ -251,6 +251,14 @@ class ContentJobService {
 
   Future<Map<String, dynamic>> promoAction(String suffix, {
     String method = 'GET', Map<String, dynamic>? body,
+  }) => _jobAction(suffix, 'Local product promo', method: method, body: body);
+
+  Future<Map<String, dynamic>> intentAction(String action, {Map<String, dynamic>? body}) =>
+      _jobAction('intent/$action', 'Intent-driven production',
+          method: body == null ? 'GET' : 'POST', body: body);
+
+  Future<Map<String, dynamic>> _jobAction(String suffix, String label, {
+    required String method, Map<String, dynamic>? body,
   }) async {
     final uri = Uri.parse('$_baseUrl/v1/content-jobs/$suffix');
     final headers = await _headers(json: body != null);
@@ -259,19 +267,27 @@ class ContentJobService {
       'PUT' => await _client.put(uri, headers: headers, body: jsonEncode(body)),
       _ => await _client.get(uri, headers: headers),
     };
-    if (response.statusCode != 200) _throwFor(response, 'Local product promo');
+    if (response.statusCode != 200) _throwFor(response, label);
     return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
   }
 
   Future<Uint8List> promoVideo(String jobId, String expectedHash, {bool export = false, bool original = false}) async {
+    return _verifiedMedia('$jobId/local-promo/${original ? 'original' : 'video?export=$export'}',
+        expectedHash, 'Product video');
+  }
+
+  Future<Uint8List> intentImage(String jobId, String expectedHash) =>
+      _verifiedMedia('$jobId/intent/image', expectedHash, 'Product review image');
+
+  Future<Uint8List> _verifiedMedia(String path, String expectedHash, String label) async {
     final response = await _client.get(
-      Uri.parse('$_baseUrl/v1/content-jobs/$jobId/local-promo/${original ? 'original' : 'video?export=$export'}'),
+      Uri.parse('$_baseUrl/v1/content-jobs/$path'),
       headers: await _headers(),
     );
-    if (response.statusCode != 200) _throwFor(response, 'Product video');
+    if (response.statusCode != 200) _throwFor(response, label);
     final digest = sha256.convert(response.bodyBytes).toString();
     if (digest != expectedHash || response.headers['x-content-sha256'] != digest) {
-      throw const FormatException('Video changed. Refresh and review the current artifact.');
+      throw FormatException('$label changed. Refresh and review the current artifact.');
     }
     return response.bodyBytes;
   }

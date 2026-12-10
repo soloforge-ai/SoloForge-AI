@@ -166,7 +166,7 @@ def store(root, data, suffix):
     return path.name
 
 
-def get_job(request, authorization, job_id):
+def get_job(request, authorization, job_id, *, intent_image=False):
     principal = owner(authorization)
     try:
         job_id = str(UUID(job_id))
@@ -175,6 +175,8 @@ def get_job(request, authorization, job_id):
     rows = request("GET", f"content_jobs?id=eq.{job_id}&select=*&limit=1") or []
     if not rows or rows[0].get("content_package", {}).get("local_owner_id") != principal:
         raise HTTPException(404, "Content Job unavailable")
+    if not intent_image and not rows[0]["content_package"].get("local_promo"):
+        raise HTTPException(404, "Product Promo unavailable")
     return rows[0]
 
 
@@ -205,14 +207,7 @@ def require_render_available(promo):
         )
 
 
-def prepare(request, patch, authorization, body, job_id=None):
-    principal = owner(authorization)
-    job = get_job(request, authorization, job_id) if job_id else None
-    previous = job["content_package"]["local_promo"] if job else None
-    if body.expected_revision != (previous["brief"]["revision"] if previous else 0):
-        raise HTTPException(409, "Refresh the Content Job revision")
-    if previous:
-        require_render_available(previous)
+def validate_brief(body):
     facts = [fact.model_dump() for fact in body.facts]
     try:
         grounding = validate_local_product(body.canonical_title, body.claims, facts)
@@ -221,7 +216,10 @@ def prepare(request, patch, authorization, body, job_id=None):
                 raise ValueError("Plain, single-line copy required")
     except (ValueError, ProductGroundingError) as exc:
         raise HTTPException(422, str(exc)) from None
-    image = decode(body.image_base64, MEDIA_TYPES[".source"][1])
+    return facts, grounding
+
+
+def validate_still(image):
     try:
         with Image.open(BytesIO(image)) as im:
             if im.format not in {"PNG", "JPEG", "WEBP"} or not 256 <= im.width*im.height <= 24_000_000 or getattr(im, "n_frames", 1) != 1:
@@ -229,8 +227,32 @@ def prepare(request, patch, authorization, body, job_id=None):
             im.verify()
     except Exception:
         raise HTTPException(422, "Valid bounded still product image required") from None
+
+
+def approved_snapshot(package):
+    promo = package["local_promo"]
+    snapshot = {"brief": promo["brief"], "storyboard": promo["storyboard"]}
+    if "production_intent" in package:
+        snapshot["production_intent"] = package["production_intent"]
+    return digest(snapshot)
+
+
+def prepare(request, patch, authorization, body, job_id=None, *, new_job_id=None,
+            production_intent=None):
+    principal = owner(authorization)
+    job = get_job(request, authorization, job_id) if job_id else None
+    if job and "production_intent" in job["content_package"]:
+        raise HTTPException(409, "Submit a new production intent to change source or requirements")
+    previous = job["content_package"]["local_promo"] if job else None
+    if body.expected_revision != (previous["brief"]["revision"] if previous else 0):
+        raise HTTPException(409, "Refresh the Content Job revision")
+    if previous:
+        require_render_available(previous)
+    facts, grounding = validate_brief(body)
+    image = decode(body.image_base64, MEDIA_TYPES[".source"][1])
+    validate_still(image)
     audio = decode(body.audio_base64, MEDIA_TYPES[".audio"][1]) if body.audio_base64 else None
-    job_id = job["id"] if job else str(uuid4())
+    job_id = job["id"] if job else (new_job_id or str(uuid4()))
     mode = media_store(previous) if previous else "local"
     if mode == "local":
         mode = configured_store()
@@ -251,9 +273,11 @@ def prepare(request, patch, authorization, body, job_id=None):
         promo["media_store"] = mode
     package = {"local_owner_id": principal, "product_grounding": grounding,
                "local_promo": promo, "pipeline_route": "VIDEO", "export_only": True}
+    if production_intent is not None:
+        package["production_intent"] = production_intent
     storyboard = product_promo_storyboard({"content_package": package})
     promo["storyboard"] = storyboard
-    promo["snapshot_sha256"] = digest({"brief": brief, "storyboard": storyboard})
+    promo["snapshot_sha256"] = approved_snapshot(package)
     if job:
         # New inputs invalidate every approval/artifact, while old immutable files remain.
         return update(patch, authorization, job, promo, grounding=grounding, status="BACKLOG", hook=body.hook,
@@ -277,10 +301,15 @@ def decide(request, patch, authorization, job_id, body, final=False):
         _, expected = artifact(request, authorization, job_id, export=False)
     else:
         expected = promo["snapshot_sha256"]
+        if expected != approved_snapshot(job["content_package"]):
+            raise HTTPException(409, "Input snapshot changed")
     if body.sha256 != expected:
         raise HTTPException(409, "Reviewed content hash changed")
     key = "final_review" if final else "storyboard_approval"
-    promo[key] = {"approved": body.approved, "sha256": expected, "revision": body.revision}
+    review = {"approved": body.approved, "sha256": expected, "revision": body.revision}
+    if "production_intent" in job["content_package"] and promo.get(key) == review:
+        return job
+    promo[key] = review
     if not final:
         promo["final_review"] = None
     return update(patch, authorization, job, promo)
@@ -291,7 +320,7 @@ def render(request, patch, authorization, job_id):
     job_id = job["id"]
     principal = job["content_package"]["local_owner_id"]
     promo = deepcopy(job["content_package"]["local_promo"])
-    if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
+    if approved_snapshot(job["content_package"]) != promo["snapshot_sha256"]:
         raise HTTPException(409, "Input snapshot changed")
     approval = promo.get("storyboard_approval") or {}
     if (not approval.get("approved") or approval.get("sha256") != promo["snapshot_sha256"]
@@ -371,7 +400,7 @@ def render(request, patch, authorization, job_id):
 def artifact(request, authorization, job_id, export):
     job = get_job(request, authorization, job_id)
     promo = job["content_package"]["local_promo"]
-    if digest({"brief": promo["brief"], "storyboard": promo["storyboard"]}) != promo["snapshot_sha256"]:
+    if approved_snapshot(job["content_package"]) != promo["snapshot_sha256"]:
         raise HTTPException(409, "Input snapshot changed")
     approval = promo.get("storyboard_approval") or {}
     if (promo["state"] != "READY" or not approval.get("approved")

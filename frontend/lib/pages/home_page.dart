@@ -7,6 +7,7 @@ import '../services/content_job_service.dart';
 import '../services/pollinations_session_service.dart';
 import '../widgets/home/hero_banner.dart';
 import '../widgets/product_promo_card.dart';
+import '../widgets/production_intent_card.dart';
 import 'about_page.dart';
 import 'byop_page.dart';
 import 'analytics_page.dart';
@@ -606,7 +607,9 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 10),
             ],
-            _IdeaComposerCard(
+            if (kProductionIntentEnabled)
+              ProductionIntentCard(service: _contentJobService)
+            else _IdeaComposerCard(
               controller: _ideaController,
               busy: _ideaBusy,
               analysis: _ideaAnalysis,
