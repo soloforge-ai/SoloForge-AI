@@ -342,9 +342,6 @@ def test_offline_connect_authorize_generate_review_render_disconnect(ledger, mon
         flow.render_job(auth, jid)
     flow.review(auth, jid, repository.image, True)
     assert flow.render_job(auth, jid)["render_qa"]["status"] == "PASS"
-    from backend.publishing_policy import require_publishing_enabled
-    with pytest.raises(HTTPException):
-        require_publishing_enabled()
     assert flow.disconnect(auth, cid)["upstream_revocation_confirmed"] is False
     with pytest.raises(HTTPException):
         flow.authorize(auth, cid, jid, 80, 1100)

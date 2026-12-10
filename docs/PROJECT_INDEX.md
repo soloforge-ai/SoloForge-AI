@@ -43,8 +43,6 @@
 - pollinations_oauth.py
 - prawtwan_chat.py
 - prawtwan_chat.py
-- publishing_api.py
-- publora_publishing.py
 - run_memory_tests.py
 - runtime.py
 - sales_inbox.py
@@ -67,7 +65,6 @@
 - test_pollinations_memory.py
 - test_pollinations_oauth_session_contract.py
 - test_prawtwan_chat_contract.py
-- test_publora_publishing.py
 - test_sales_inbox_contract.py
 - test_shared_supabase.py
 - test_tts_service.py
@@ -263,7 +260,6 @@
 - product_card.dart
 - product_header.dart
 - prompt_studio.dart
-- publishing_dialogs.dart
 - score_chip.dart
 - sort_selector.dart
 - version_card.dart

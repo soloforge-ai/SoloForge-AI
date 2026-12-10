@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 import pytest
 
-from backend import content_jobs_api as api, product_promo as promo, local_video, owner_v2, private_storage, publishing_api
+from backend import content_jobs_api as api, product_promo as promo, local_video, owner_v2, private_storage
 
 OWNER = '11111111-1111-4111-8111-111111111111'
 OTHER = '22222222-2222-4222-8222-222222222222'
@@ -54,9 +54,8 @@ def setup(tmp_path, monkeypatch):
         raise AssertionError('Network/provider/publishing forbidden')
     monkeypatch.setattr(socket.socket, 'connect', forbidden)
     monkeypatch.setattr(socket, 'create_connection', forbidden)
-    from backend import content_generation, asset_provider, audio_generation, publora_publishing
-    for module, name in [(content_generation, '_call_provider'), (asset_provider, 'generate_asset'),
-                         (publora_publishing, '_publora_request')]:
+    from backend import content_generation, asset_provider
+    for module, name in [(content_generation, '_call_provider'), (asset_provider, 'generate_asset')]:
         monkeypatch.setattr(module, name, forbidden)
     monkeypatch.setattr(api, 'process_selected_job', forbidden)
     monkeypatch.setattr(api, 'process_video_asset_job', forbidden)
@@ -91,7 +90,6 @@ def setup(tmp_path, monkeypatch):
             job.update(deepcopy(body))
             return [deepcopy(job)]
     monkeypatch.setattr(api, '_supabase_request', request)
-    monkeypatch.setattr(publishing_api, '_supabase_request', request)
     app = FastAPI(); app.include_router(api.router)
     with TestClient(app) as client:
         client.headers['Authorization'] = TOKEN
@@ -363,10 +361,9 @@ def test_owner_claims_and_revision_boundaries(setup):
     assert client.get(path(job)).status_code == 401
     session.update(owner_id=OWNER,status='active')
     assert client.get(path(job),headers={'Authorization':'Bearer invalid'}).status_code == 401
-    # Legacy routes cannot operate on or publish a local promo row.
+    # Legacy Content Jobs routes cannot operate on a local promo row.
     from fastapi import HTTPException
     with pytest.raises(HTTPException): api._get_row(job['id'])
-    with pytest.raises(HTTPException): publishing_api._get_job(job['id'])
 
 
 def test_atomic_claim_and_failed_render(setup, monkeypatch):

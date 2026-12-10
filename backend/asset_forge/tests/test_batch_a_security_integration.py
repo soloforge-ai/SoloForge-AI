@@ -29,7 +29,6 @@ def isolated_api(monkeypatch):
     for key in (
         "SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY",
         "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
-        "PUBLORA_API_KEY", "PUBLORA_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SUPABASE_URL", "https://auth-fixture.invalid")

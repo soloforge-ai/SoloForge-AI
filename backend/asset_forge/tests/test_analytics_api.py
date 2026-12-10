@@ -54,20 +54,26 @@ def test_summary_uses_pipeline_timestamps_and_counts(monkeypatch) -> None:
 
 def test_timeline_is_scoped_to_requested_job(monkeypatch) -> None:
     paths = []
+    events = [
+        {"id": 1, "event_type": "BASELINE", "to_status": "NEW"},
+        {"id": 2, "event_type": "PROVIDER_SYNC", "actor": "publora",
+         "metadata": {"post_group_id": "historical-post"}},
+    ]
 
     def fake_request(method, path, body=None, prefer=None, **kwargs):
+        assert method == "GET"
         paths.append(path)
         if path.startswith("content_jobs?id=eq."):
-            return [{"id": "job-1", "publora_post_id": None, "publish_platform": "tiktok"}]
+            return [{"id": "job-1", "publish_platform": "tiktok"}]
         if path.startswith("content_job_events?"):
-            return [{"id": 1, "event_type": "BASELINE", "to_status": "NEW"}]
+            return events
         raise AssertionError(path)
 
     monkeypatch.setattr(analytics_api, "_supabase_request", fake_request)
     monkeypatch.setattr(analytics_api, "_require_session", lambda _: None)
 
     result = analytics_api.job_timeline("job-1", None)
-    assert result["items"][0]["event_type"] == "BASELINE"
+    assert result["items"] == events
     assert any("content_job_id=eq.job-1" in path for path in paths)
 
 
@@ -80,7 +86,6 @@ def test_job_feedback_uses_latest_snapshot(monkeypatch) -> None:
         if path.startswith("content_jobs?id=eq."):
             return [{
                 "id": "job-1",
-                "publora_post_id": "group-1",
                 "publish_platform": "tiktok",
                 "content_package": {"format": "short_video_demo"},
             }]

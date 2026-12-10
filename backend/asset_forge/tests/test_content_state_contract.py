@@ -15,8 +15,6 @@ CORE_STATUS_FILES = [
     Path("backend/asset_forge/backend/content_asset_generation.py"),
     Path("backend/asset_forge/backend/audio_generation.py"),
     Path("backend/asset_forge/backend/final_render.py"),
-    Path("backend/asset_forge/backend/publishing_api.py"),
-    Path("backend/asset_forge/backend/publora_publishing.py"),
 ]
 
 

@@ -9,9 +9,7 @@ from pydantic import BaseModel, Field
 
 from backend.performance_ingestion import (
     aggregate_latest_snapshots,
-    provider_capabilities,
     store_import_snapshot,
-    sync_publora_metadata,
 )
 from backend.performance_feedback import evaluate_job_performance, feedback_for_candidate
 from backend.soloforge_session import require_soloforge_session
@@ -29,7 +27,6 @@ _ANALYTICS_FIELDS = (
 class PerformanceSnapshotRequest(BaseModel):
     platform: str = Field(min_length=1, max_length=80)
     source: str = Field(default="manual", pattern="^manual$")
-    publora_post_id: str | None = Field(default=None, max_length=500)
     platform_post_id: str | None = Field(default=None, max_length=1000)
     views: int | None = Field(default=None, ge=0)
     impressions: int | None = Field(default=None, ge=0)
@@ -81,19 +78,11 @@ def _require_job(job_id: str) -> dict[str, object]:
     encoded = urllib.parse.quote(job_id, safe="")
     rows = _supabase_request(
         "GET",
-        f"content_jobs?id=eq.{encoded}&select=id,publora_post_id,publish_platform,content_package&limit=1",
+        f"content_jobs?id=eq.{encoded}&select=id,publish_platform,content_package&limit=1",
     ) or []
     if not rows:
         raise HTTPException(status_code=404, detail="Content job not found")
     return dict(rows[0])
-
-
-@router.get("/providers")
-def analytics_providers(
-    authorization: str | None = Header(default=None),
-) -> dict[str, object]:
-    _require_session(authorization)
-    return {"items": provider_capabilities()}
 
 
 @router.get("/summary")
@@ -211,7 +200,7 @@ def job_performance(
         "GET",
         "content_performance_snapshots"
         f"?content_job_id=eq.{encoded}"
-        "&select=id,platform,publora_post_id,platform_post_id,source,views,"
+        "&select=id,platform,platform_post_id,source,views,"
         "impressions,reach,reactions,comments,shares,saves,clicks,"
         "watch_time_seconds,metadata,observed_at,created_at"
         "&order=observed_at.desc",
@@ -245,21 +234,6 @@ def job_feedback(
     return evaluate_job_performance(job, dict(rows[0]))
 
 
-@router.post("/jobs/{job_id}/sync-provider")
-def sync_job_provider(
-    job_id: str,
-    authorization: str | None = Header(default=None),
-) -> dict[str, object]:
-    _require_session(authorization)
-    job = _require_job(job_id)
-    try:
-        return sync_publora_metadata(job)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-
 @router.post("/jobs/{job_id}/performance")
 def add_performance_snapshot(
     job_id: str,
@@ -270,8 +244,6 @@ def add_performance_snapshot(
     job = _require_job(job_id)
     body = request.model_dump()
     body["content_job_id"] = job_id
-    if not body.get("publora_post_id"):
-        body["publora_post_id"] = job.get("publora_post_id")
 
     rows = _supabase_request(
         "POST",

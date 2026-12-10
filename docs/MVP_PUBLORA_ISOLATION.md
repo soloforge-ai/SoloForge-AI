@@ -1,10 +1,12 @@
+> Historical record. Publora is retired. The active workflow ends at local Save / Export.
+
 # MVP Publora isolation and shared Pollinations OAuth
 
 - External Publora publishing is intentionally disabled at both the publishing submission boundary and the shared Publora HTTP adapter. No environment variable enables it.
-- Existing publishing database records, state transitions and code are preserved for future reconciliation; do not auto-retry uncertain submissions.
+- The isolation checkpoint preserved publishing database records, state transitions, and code. The retirement preserves the historical records and removes the integration.
 - Pollinations OAuth is already shared by Image Generation and Prawtwan Chat. No second OAuth connection is required for Prawtwan.
 - **Important:** OAuth connection is not spending authorization. S1 keeps both image generation and Prawtwan provider calls locked until owner, wallet, approval and budget verification exists. This change does not unlock either feature.
-- The MVP output path is local Save / Export. Any future Publora enablement requires separate owner approval, policy, tests and rollout.
+- The MVP output path is local Save / Export.
 - No Render configuration, worker enablement, production provider calls, merge or deployment is part of this change.
 
 ## Active-path detachment (2026-10-31)
