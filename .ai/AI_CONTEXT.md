@@ -67,7 +67,7 @@ Current implementation now includes substantial content-operations infrastructur
 - TTS
 - subtitle / final render
 - Supabase-backed content state and media paths
-- Publora publishing integration
+- local Save / Export of reviewed output
 - analytics / performance foundations
 - Telegram-related retained workflows
 - Android APK CI
@@ -109,9 +109,8 @@ Idea
 → Asset Generation
 → SoloForge Branding
 → TTS / Final Render when required
-→ Ready to Publish
-→ Publora
-→ Real Published Post
+→ Ready for Export
+→ Save / Export
 ```
 
 Required mindset:
@@ -200,10 +199,6 @@ Media
 - Edge TTS
 - FFmpeg
 
-Publishing
-
-- Publora integration
-
 ---
 
 # Active / Retained Product Foundations
@@ -238,12 +233,6 @@ Publishing
 - SoloForge branding
 - TTS / audio generation
 - subtitle / final rendering
-
-## Publishing
-
-- Publora account discovery / validation
-- publish-now and scheduling integration
-- publishing-status synchronization
 
 ## Platform
 
