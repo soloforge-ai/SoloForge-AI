@@ -1,0 +1,137 @@
+name: Controlled Web Release Candidate
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'frontend/**'
+      - 'backend/asset_forge/**'
+      - '.github/workflows/controlled-web-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.0'
+          channel: stable
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Build flags-off and pilot web candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          for intent_enabled in false true; do
+            flutter build web --release --no-pub \
+              --dart-define=ASSET_FORGE_API_URL=https://soloforge-asset-forge.onrender.com \
+              --dart-define=SOLOFORGE_OWNER_V2=true \
+              --dart-define=SOLOFORGE_INTENT_PRODUCTION_ENABLED="$intent_enabled" \
+              --dart-define=SOLOFORGE_PRODUCT_PROMO_ENABLED=false
+            test -s build/web/index.html
+            test -s build/web/main.dart.js
+            echo "Web release built with intent_enabled=$intent_enabled"
+            sha256sum build/web/main.dart.js
+          done
+
+  backend-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build with the existing Render Docker context
+        run: |
+          git rev-parse HEAD
+          docker build --tag soloforge-release-candidate backend/asset_forge
+          docker image inspect --format '{{.Id}}' soloforge-release-candidate
+      - name: Verify startup, browser headers and anonymous gates without network
+        shell: bash
+        run: |
+          docker run --rm -i --network none --read-only --tmpfs /tmp \
+            --entrypoint python soloforge-release-candidate - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          origin = "https://soloforge-ai-web.onrender.com"
+
+          def request(path, method="GET", **headers):
+              req = Request(
+                  "http://127.0.0.1:18080" + path, method=method,
+                  headers={"Origin": origin, **headers},
+              )
+              try:
+                  with urlopen(req, timeout=2) as response:
+                      return response.status, response.headers, response.read()
+              except HTTPError as response:
+                  return response.code, response.headers, response.read()
+
+          for enabled in (False, True):
+              env = {
+                  **os.environ,
+                  "SOLOFORGE_RUN_EMBEDDED_WORKERS": "false",
+                  "SOLOFORGE_RUN_DEDICATED_WORKERS": "false",
+                  "SOLOFORGE_INTENT_PRODUCTION_ENABLED": str(enabled).lower(),
+                  "SOLOFORGE_PRODUCT_PROMO_ENABLED": str(enabled).lower(),
+                  "OWNER_V2_GITHUB_ENABLED": "true",
+                  "SOLOFORGE_PROMO_MEDIA_STORE": "supabase",
+              }
+              server = subprocess.Popen([
+                  sys.executable, "-m", "uvicorn", "runtime:app",
+                  "--host", "127.0.0.1", "--port", "18080",
+              ], env=env)
+              try:
+                  for _ in range(50):
+                      try:
+                          status, headers, body = request("/health")
+                          break
+                      except URLError:
+                          if server.poll() is not None:
+                              raise RuntimeError("Runtime exited before startup")
+                          time.sleep(0.2)
+                  else:
+                      raise RuntimeError("Runtime did not start")
+                  assert status == 200 and json.loads(body)["status"] == "ok"
+                  assert "x-content-sha256" in headers["Access-Control-Expose-Headers"].lower()
+                  status, headers, _ = request(
+                      "/v1/content-jobs/intent/produce", "OPTIONS",
+                      **{"Access-Control-Request-Method": "POST",
+                         "Access-Control-Request-Headers": "authorization,content-type"},
+                  )
+                  assert status == 200 and headers["Access-Control-Allow-Origin"] == "*"
+                  assert set(headers["Access-Control-Allow-Headers"].split(",")) == {
+                      "authorization", "content-type",
+                  }
+                  codes = [request(path)[0] for path in (
+                      "/v1/content-jobs/intent/jobs", "/v1/content-jobs/local-promo/jobs",
+                  )]
+                  assert codes == ([401, 401] if enabled else [404, 404]), codes
+                  print(f"Health, CORS and gates passed. Features enabled={enabled}: {codes}")
+              finally:
+                  server.terminate()
+                  server.wait(timeout=10)
+          for command in ("ffmpeg", "ffprobe"):
+              subprocess.run([command, "-version"], check=True, stdout=subprocess.DEVNULL)
+          PY
