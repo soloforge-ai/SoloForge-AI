@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PIL import Image
 
-from backend.asset_forge.main import _remove_simple_background
+from backend.asset_forge.backend.output_quality import remove_background_soft
 
 
 def _make_white_suit_regression_crop() -> Image.Image:
@@ -40,7 +40,7 @@ def _make_white_suit_regression_crop() -> Image.Image:
 
 def test_white_suit_survives_background_removal() -> None:
     source = _make_white_suit_regression_crop()
-    processed = _remove_simple_background(source)
+    processed = remove_background_soft(source)
 
     protected_points = {
         "left_jacket": (20, 30),
@@ -63,7 +63,7 @@ def test_white_suit_survives_background_removal() -> None:
 
 def test_outer_white_background_becomes_transparent() -> None:
     source = _make_white_suit_regression_crop()
-    processed = _remove_simple_background(source)
+    processed = remove_background_soft(source)
 
     for point in ((0, 0), (63, 0), (0, 63), (63, 63), (5, 5)):
         assert processed.getpixel(point)[3] == 0, (

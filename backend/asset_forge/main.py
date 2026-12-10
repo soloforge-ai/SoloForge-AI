@@ -6,7 +6,6 @@ import asyncio
 import base64
 import io
 import json
-import math
 import hashlib
 import os
 import urllib.error
@@ -30,7 +29,7 @@ from backend.pollinations_oauth_router import (
 from backend.soloforge_session import require_soloforge_session, router as soloforge_session_router
 from backend.owner_v2_router import router as owner_v2_router
 from backend.branding import stamp_image_bytes
-from backend.output_quality import process_single_image
+from backend.output_quality import process_sheet, sticker_grid
 from backend.content_generation import content_worker_loop
 from backend.content_router import content_router_loop
 from backend.content_asset_generation import content_asset_worker_loop
@@ -130,12 +129,6 @@ class AssetForgeResponse(BaseModel):
     generation_mode: str
     generation_layout: Literal["sticker_sheet", "single_character"] = "sticker_sheet"
     output_manifest: dict = Field(default_factory=dict)
-
-
-def _grid(quantity: int) -> tuple[int, int]:
-    columns = min(6, max(2, math.ceil(math.sqrt(quantity))))
-    rows = math.ceil(quantity / columns)
-    return columns, rows
 
 
 def _character_key(character: str) -> str:
@@ -477,7 +470,7 @@ def _generate_local_fallback_sheet(
     reference_bytes: bytes | None,
 ) -> bytes:
     """Create a deterministic sticker sheet without an external AI call."""
-    columns, rows = _grid(request.quantity)
+    columns, rows = sticker_grid(request.quantity)
     size = 1024
     sheet = Image.new("RGBA", (size, size), (248, 248, 248, 255))
     draw = ImageDraw.Draw(sheet)
@@ -565,136 +558,21 @@ def _generate_local_fallback_sheet(
 
     output = io.BytesIO()
     sheet.convert("RGB").save(output, format="PNG", optimize=True)
-    branded, _ = stamp_image_bytes(output.getvalue())
-    return branded
-
-
-def _remove_simple_background(
-    image: Image.Image,
-    threshold: int = 8,
-) -> Image.Image:
-    """
-    Remove only background pixels connected to the outer border.
-
-    Keep the tolerance intentionally strict so near-white foreground details
-    (for example the CEO's white suit) are not flooded away with a white
-    background. The generated sheets use a simple light background, so an
-    8-level RGB tolerance is sufficient while preserving off-white clothing.
-    """
-    rgba = image.convert("RGBA")
-    pixels = rgba.load()
-    width, height = rgba.size
-
-    if width == 0 or height == 0:
-        return rgba
-
-    sample_points = [
-        (0, 0),
-        (width - 1, 0),
-        (0, height - 1),
-        (width - 1, height - 1),
-    ]
-
-    samples = [pixels[x, y][:3] for x, y in sample_points]
-    bg_r = sum(c[0] for c in samples) // len(samples)
-    bg_g = sum(c[1] for c in samples) // len(samples)
-    bg_b = sum(c[2] for c in samples) // len(samples)
-
-    def is_background(x: int, y: int) -> bool:
-        r, g, b, _ = pixels[x, y]
-
-        distance = max(
-            abs(r - bg_r),
-            abs(g - bg_g),
-            abs(b - bg_b),
-        )
-
-        return distance <= threshold
-
-    visited = bytearray(width * height)
-    stack: list[tuple[int, int]] = []
-
-    def enqueue(x: int, y: int) -> None:
-        index = y * width + x
-        if visited[index]:
-            return
-        if not is_background(x, y):
-            return
-
-        visited[index] = 1
-        stack.append((x, y))
-
-    for x in range(width):
-        enqueue(x, 0)
-        enqueue(x, height - 1)
-
-    for y in range(height):
-        enqueue(0, y)
-        enqueue(width - 1, y)
-
-    while stack:
-        x, y = stack.pop()
-
-        r, g, b, _ = pixels[x, y]
-        pixels[x, y] = (r, g, b, 0)
-
-        if x > 0:
-            enqueue(x - 1, y)
-        if x + 1 < width:
-            enqueue(x + 1, y)
-        if y > 0:
-            enqueue(x, y - 1)
-        if y + 1 < height:
-            enqueue(x, y + 1)
-
-    return rgba
+    return output.getvalue()
 
 
 def _process_sheet(source_bytes: bytes, request: AssetForgeRequest) -> tuple[list[tuple[str, bytes]], bytes]:
+    files, source = process_sheet(source_bytes, request)
     if request.generation_layout == "single_character":
-        return _process_single_image(source_bytes, request)
-    columns, rows = _grid(request.quantity)
-    source = Image.open(io.BytesIO(source_bytes)).convert("RGBA")
-    cell_width = source.width // columns
-    cell_height = source.height // rows
+        return files, source
 
-    files: list[tuple[str, bytes]] = []
-    for index in range(request.quantity):
-        row = index // columns
-        column = index % columns
-        left = column * cell_width
-        top = row * cell_height
-        right = source.width if column == columns - 1 else (column + 1) * cell_width
-        bottom = source.height if row == rows - 1 else (row + 1) * cell_height
-
-        crop = source.crop((left, top, right, bottom))
-        processed = _remove_simple_background(crop)
-
-        alpha = processed.getchannel("A")
-        bbox = alpha.getbbox()
-        if bbox:
-            processed = processed.crop(bbox)
-
-        margin = max(8, min(processed.size) // 20)
-        canvas = Image.new(
-            "RGBA",
-            (processed.width + margin * 2, processed.height + margin * 2),
-            (255, 255, 255, 0),
-        )
-        canvas.alpha_composite(processed, (margin, margin))
-
-        filename = f"{index + 1:02d}_{request.character.lower()}_sticker.png"
-        output = io.BytesIO()
-        canvas.save(output, format="PNG", optimize=True)
-        branded, _ = stamp_image_bytes(output.getvalue(), preserve_alpha=True)
-        files.append((filename, branded))
-
-    return files, source_bytes
-
-
-def _process_single_image(source_bytes: bytes, request: AssetForgeRequest) -> tuple[list[tuple[str, bytes]], bytes]:
-    """Preserve the complete provider composition; no grid, matte, branding or resizing."""
-    return process_single_image(source_bytes, request)
+    # Brand only after matting, so the master stamp cannot become sticker content.
+    branded_source, _ = stamp_image_bytes(source)
+    branded_files = [
+        (name, stamp_image_bytes(data, preserve_alpha=True)[0])
+        for name, data in files
+    ]
+    return branded_files, branded_source
 
 
 def _output_manifest(request: AssetForgeRequest, files: list[tuple[str, bytes]], source_bytes: bytes,
@@ -825,7 +703,7 @@ def build_asset_pack(
 
         if single and hashlib.sha256(reference_bytes).hexdigest() != CEO_MASTER_SHA256:
             raise HTTPException(status_code=409, detail="CEO master reference hash does not match the approved master")
-        columns, rows = (1, 1) if single else _grid(request.quantity)
+        columns, rows = (1, 1) if single else sticker_grid(request.quantity)
         prompt = _build_prompt(request, columns, rows, reference_bytes is not None) if _byop_context is None else _byop_context["prompt"]
         if _byop_context is not None:
             from backend.byop_ledger import digest
@@ -839,8 +717,6 @@ def build_asset_pack(
                 source_bytes = (_generate_sheet(prompt, reference_bytes, access_token) if _byop_context is None
                                 else _generate_sheet(prompt, reference_bytes, access_token,
                                                      settings=_byop_context["provider_settings"]))
-                if not single:
-                    source_bytes, _ = stamp_image_bytes(source_bytes)
                 generation_mode = "pollinations"
             except HTTPException as exc:
                 if single:
