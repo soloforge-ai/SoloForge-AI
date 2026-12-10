@@ -31,7 +31,7 @@ def _requested_primary_color(character: str) -> str | None:
     return None
 
 
-def _grid(quantity: int) -> tuple[int, int]:
+def sticker_grid(quantity: int) -> tuple[int, int]:
     import math
 
     columns = min(6, max(2, math.ceil(math.sqrt(quantity))))
@@ -239,9 +239,12 @@ def remove_background_soft(
     cleanup_threshold: int | None = None,
     blur_radius: float = EDGE_BLUR_RADIUS,
 ) -> Image.Image:
-    """Remove border-connected light background with a soft, defringed alpha edge."""
+    """Use an existing alpha channel or matte a fully opaque light sheet."""
     rgba = image.convert("RGBA")
     if rgba.width == 0 or rgba.height == 0:
+        return rgba
+
+    if rgba.getchannel("A").getextrema()[0] < 255:
         return rgba
 
     foreground_mask = _connected_background_mask(rgba, threshold=threshold)
@@ -257,15 +260,7 @@ def remove_background_soft(
             max_depth=cleanup_depth,
         )
 
-    original_alpha = rgba.getchannel("A")
-    alpha = Image.new("L", rgba.size, 0)
-    alpha_pixels = alpha.load()
-    softened_pixels = foreground_mask.filter(ImageFilter.GaussianBlur(radius=blur_radius)).load()
-    original_pixels = original_alpha.load()
-    for y in range(rgba.height):
-        for x in range(rgba.width):
-            alpha_pixels[x, y] = min(original_pixels[x, y], softened_pixels[x, y])
-
+    alpha = foreground_mask.filter(ImageFilter.GaussianBlur(radius=blur_radius))
     return _defringe_rgb(rgba, alpha)
 
 
@@ -303,7 +298,7 @@ def process_sheet(
     """Split, matte, defringe, and standardize a generated sticker sheet."""
     if getattr(request, "generation_layout", "sticker_sheet") == "single_character":
         return process_single_image(source_bytes, request)
-    columns, rows = _grid(request.quantity)
+    columns, rows = sticker_grid(request.quantity)
     source = Image.open(io.BytesIO(source_bytes)).convert("RGBA")
     cell_width = source.width // columns
     cell_height = source.height // rows

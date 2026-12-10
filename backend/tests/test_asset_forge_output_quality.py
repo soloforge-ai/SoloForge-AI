@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import base64
 import io
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
+from backend.asset_forge.backend.branding import stamp_image_bytes
 from backend.asset_forge.backend.output_quality import (
     COLORED_CHARACTER_CLEANUP_THRESHOLD,
     OUTPUT_PADDING,
@@ -91,6 +94,15 @@ def test_defringe_propagates_foreground_rgb_across_full_soft_edge() -> None:
                 assert max(composite.getpixel((x, y))[:3]) <= 16
 
 
+def test_background_removal_preserves_existing_transparency_and_black_artwork() -> None:
+    source = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((7, 7, 24, 24), fill=(0, 0, 0, 120))
+    draw.rectangle((8, 8, 23, 23), fill=(0, 0, 0, 255))
+
+    assert remove_background_soft(source).tobytes() == source.tobytes()
+
+
 def test_standardize_sticker_outputs_fixed_512_canvas_without_crop() -> None:
     processed = remove_background_soft(_make_white_suit_crop())
     standardized = standardize_sticker(processed)
@@ -123,6 +135,38 @@ def test_process_sheet_returns_four_standardized_transparent_pngs() -> None:
             alpha_values = set(alpha.getdata())
             assert any(0 < value < 255 for value in alpha_values)
             assert alpha.getbbox() is not None
+
+
+def test_quick_pack_api_exports_processed_stickers_and_branded_master(monkeypatch) -> None:
+    from backend.asset_forge import main
+
+    source = _make_sheet()
+    expected, _ = process_sheet(source, _Request(character="Cat"))
+    branded_source, _ = stamp_image_bytes(source)
+    monkeypatch.setattr(main, "require_generation_execution", lambda: None)
+    monkeypatch.setattr(main, "get_pollinations_access_token_from_authorization", lambda _: None)
+    monkeypatch.setattr(main, "_load_character_reference", lambda _: None)
+    monkeypatch.setattr(main, "_generate_local_fallback_sheet", lambda *_: source)
+
+    response = TestClient(main.app).post(
+        "/v1/asset-forge/generate", json={"character": "Cat", "quantity": 4}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["generation_mode"] == "local_fallback"
+    assert body["files"] == [name for name, _ in expected]
+
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(body["zip_base64"]))) as archive:
+        pack = body["asset_pack_name"]
+        for name, pixels in expected:
+            stamped, _ = stamp_image_bytes(pixels, preserve_alpha=True)
+            assert archive.read(f"{pack}/{name}") == stamped
+        with (
+            Image.open(archive.open(f"{pack}/master/original_sheet.png")) as master,
+            Image.open(io.BytesIO(branded_source)) as expected_master,
+        ):
+            assert master.tobytes() == expected_master.convert("RGBA").tobytes()
+    assert base64.b64decode(body["source_image_base64"]) == branded_source
 
 
 def test_red_dog_fixture_removes_reachable_white_floor_without_hollowing_details() -> None:
