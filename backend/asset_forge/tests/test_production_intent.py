@@ -137,6 +137,8 @@ def test_quote_preserves_original_reference_and_unknown_spoiler_without_offering
     assert result["source"] == {"quote": source["text"], "reference": "บทที่ 4", "spoiler": "unknown"}
     assert {item["id"] for item in result["options"]} == {"quote_card", "quote_post"}
     assert all(item["availability"] == "BLOCKED" for item in result["options"])
+    supplied = client.post(INTENT + "/analyze", json={**source, "spoiler": "contains_spoiler"}).json()
+    assert supplied["source"] == {**result["source"], "spoiler": "contains_spoiler"}
     assert not rows
 
 

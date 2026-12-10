@@ -12,7 +12,7 @@ class OfflineIntentService extends ContentJobService {
   }) async {
     requests.add((action: action, body: body));
     if (action == 'analyze') {
-      return {'options': [
+      return {'source': {'spoiler': 'unknown'}, 'options': [
         {'id': 'quote_card', 'title': 'Quote card',
          'reason': 'Keep the excerpt verbatim.',
          'availability': 'BLOCKED', 'reasons': ['UNSUPPORTED_OUTPUT']},
@@ -41,6 +41,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.requests.single.body!['text'], excerpt);
     expect(service.requests.single.body!['kind'], 'quote');
+    expect(find.text('Spoiler status unknown'), findsOneWidget);
     expect(find.textContaining('Keep the excerpt verbatim.'), findsOneWidget);
     expect(find.textContaining('not available for local production'), findsOneWidget);
     expect(find.text('Use this format'), findsNothing);

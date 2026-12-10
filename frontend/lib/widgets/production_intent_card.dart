@@ -48,6 +48,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
   bool _priceFree = false;
   bool _busy = false;
   String? _error;
+  String? _spoilerStatus;
   Map<String, dynamic>? _submitted;
   List<Map<String, dynamic>> _options = [];
   List<Map<String, dynamic>> _saved = [];
@@ -57,6 +58,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     setState(() {
       _submitted = null;
       _options = [];
+      _spoilerStatus = null;
       _error = null;
     });
   }
@@ -134,6 +136,8 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     if (!mounted) return;
     _submitted = body;
     _options = List<Map<String, dynamic>>.from(analysis['options'] as List);
+    final source = analysis['source'] as Map?;
+    _spoilerStatus = source?['spoiler'] as String?;
   }
 
   Future<void> _produce(Map<String, dynamic> body) async {
@@ -227,6 +231,12 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
         ],
         FilledButton(onPressed: _busy ? null : () => _run(_submit),
           child: Text(_output == 'suggest' ? 'Suggest formats' : 'Produce requested output')),
+        if (_spoilerStatus != null)
+          Text(switch (_spoilerStatus) {
+            'safe' => 'Source marked spoiler-free',
+            'contains_spoiler' => 'Source contains spoilers',
+            _ => 'Spoiler status unknown',
+          }),
         for (final option in _options)
           ListTile(
             title: Text(option['title'] as String),
