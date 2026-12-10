@@ -110,7 +110,7 @@ void main() {
   test('queue exposes human-readable statuses and next actions', () {
     expect(
       JobQueuePresentation.statusLabel('READY_TO_PUBLISH'),
-      'Ready to Publish',
+      'Ready for Export',
     );
     expect(
       JobQueuePresentation.actionLabel(job('READY_FOR_REVIEW')),
