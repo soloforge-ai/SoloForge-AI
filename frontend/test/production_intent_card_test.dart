@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/services/content_job_service.dart';
@@ -22,6 +26,22 @@ class OfflineIntentService extends ContentJobService {
   }
 }
 
+class OfflineBatchPicker extends FilePicker {
+  OfflineBatchPicker(this.batches);
+  final List<List<PlatformFile>> batches;
+
+  @override
+  Future<FilePickerResult?> pickFiles({String? dialogTitle, String? initialDirectory,
+    FileType type = FileType.any, List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading, bool allowCompression = true,
+    int compressionQuality = 30, bool allowMultiple = false, bool withData = false,
+    bool withReadStream = false, bool lockParentWindow = false,
+    bool readSequential = false}) async {
+    expect(allowMultiple && withData && readSequential, isTrue);
+    return FilePickerResult(batches.removeAt(0));
+  }
+}
+
 Future<void> openCard(WidgetTester tester, OfflineIntentService service) async {
   await tester.pumpWidget(MaterialApp(home: Scaffold(
     body: SingleChildScrollView(child: ProductionIntentCard(service: service)),
@@ -29,6 +49,60 @@ Future<void> openCard(WidgetTester tester, OfflineIntentService service) async {
 }
 
 void main() {
+  testWidgets('mobile batch accepts two originals, keeps them on errors and supports removal', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAALUlEQVR4nGNUi+lhoCVgoqnpoxaMWjBqwagFoxaMWjBqwagFoxaMWjBqARUBAFgwAU6ZORafAAAAAElFTkSuQmCC');
+    PlatformFile photo(String name) => PlatformFile(name: name, size: png.length, bytes: png);
+    final old = FilePicker.platform;
+    addTearDown(() => FilePicker.platform = old);
+    FilePicker.platform = OfflineBatchPicker([
+      [photo('front.png'), photo('side.png'),
+        PlatformFile(name: 'bad.png', size: 3, bytes: Uint8List.fromList([1, 2, 3]))],
+      [photo('detail.png')],
+    ]);
+    final service = OfflineIntentService();
+    await openCard(tester, service);
+    tester.widget<DropdownButton<String>>(find.byType(DropdownButton<String>).first)
+        .onChanged!('product');
+    await tester.pumpAndSettle();
+    final pick = find.widgetWithText(OutlinedButton, 'Attach product photos');
+    Future<void> attach() async {
+      await tester.ensureVisible(pick);
+      await tester.runAsync(() async {
+        await tester.tap(pick);
+        for (var i = 0; i < 30; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 35));
+          await tester.pump();
+          if (tester.widget<OutlinedButton>(pick).onPressed != null) return;
+        }
+      });
+      await tester.pumpAndSettle();
+    }
+    expect(find.textContaining('0/4 attachments'), findsOneWidget);
+    await attach();
+    expect(find.textContaining('2/4 attachments'), findsOneWidget);
+    expect(find.text('bad.png: use JPEG, PNG or WebP.'), findsOneWidget);
+    expect(find.text('front.png'), findsOneWidget);
+    final side = find.widgetWithText(InputChip, 'side.png');
+    expect(side, findsOneWidget);
+    tester.widget<InputChip>(side).onDeleted!();
+    await tester.pumpAndSettle();
+    await attach();
+    expect(find.text('side.png'), findsNothing);
+    expect(find.text('detail.png'), findsOneWidget);
+    final analyze = find.widgetWithText(FilledButton, 'Suggest formats');
+    await tester.ensureVisible(analyze);
+    await tester.tap(analyze);
+    await tester.pumpAndSettle();
+    expect((service.requests.single.body!['attachments'] as List)
+        .map((file) => file['name']), ['front.png', 'detail.png']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('quote analysis preserves the excerpt and explains unavailable production', (tester) async {
     final service = OfflineIntentService();
     await openCard(tester, service);
