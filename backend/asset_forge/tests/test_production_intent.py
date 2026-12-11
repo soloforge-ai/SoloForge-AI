@@ -211,9 +211,18 @@ def test_screenshot_text_is_previewed_without_becoming_unchecked_claims(client_a
     assert result["product"]["facts"] == []
     blocked = client.post(INTENT + "/produce", json={**source, "selection": "affiliate_clip"}).json()
     assert blocked == {"state": "BLOCKED", "reasons": ["GROUNDED_TITLE_AND_FACT_REQUIRED"]}
+    command = {"output": "affiliate_clip"}
+    direct = client.post(INTENT + "/produce", json={**source, "command": command}).json()
+    assert direct["state"] == "BLOCKED"
+    assert direct["screenshot_text"]["text"] == detected
     assert not rows
-    reviewed = {**source, "text": source["text"] + "\n" + detected}
-    assert client.post(INTENT + "/produce", json={**reviewed, "selection": "affiliate_clip"}).json()["state"] == "REVIEW_REQUIRED"
+    checked = detected.replace("ขวดน้ำ", "ขวดน้ำพกพา")
+    reviewed = {**source, "text": source["text"] + "\n" + checked}
+    job = client.post(INTENT + "/produce", json={**reviewed, "command": command}).json()
+    assert job["state"] == "REVIEW_REQUIRED"
+    saved = rows[job["job_id"]]["content_package"]["production_intent"]
+    assert saved["mode"] == "DIRECT"
+    assert saved["source"]["text"] == reviewed["text"]
 
 
 def test_intent_gate_and_owner_identity(client_and_rows, setup, monkeypatch):

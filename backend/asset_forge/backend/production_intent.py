@@ -178,17 +178,23 @@ def suggestions(body, *, include_transcription=True):
     response = {"mode": "SUGGEST", "source": source, "options": options,
                 **({"product": product} if product else {})}
     if include_transcription and product and (not body.title or not body.facts):
-        screenshot = next((file for file in body.attachments if file.role == "screenshot"), None)
-        if screenshot:
-            try:
-                data = promo.decode(screenshot.data_base64, MAX_ATTACHMENT)
-                promo.validate_still(data)
-                detected = transcribe_product_screenshot(data)
-            except (HTTPException, OSError):
-                detected = ""
-            if not detected or detected not in body.text:
-                response["screenshot_text"] = {"name": screenshot.name, "text": detected}
+        response.update(_screenshot_preview(body))
     return response
+
+
+def _screenshot_preview(body):
+    screenshot = next((file for file in body.attachments if file.role == "screenshot"), None)
+    if screenshot is None:
+        return {}
+    try:
+        data = promo.decode(screenshot.data_base64, MAX_ATTACHMENT)
+        promo.validate_still(data)
+        detected = transcribe_product_screenshot(data)
+    except (HTTPException, OSError):
+        detected = ""
+    if detected and detected in body.text:
+        return {}
+    return {"screenshot_text": {"name": screenshot.name, "text": detected}}
 
 
 def _attachment_bytes(body):
@@ -242,7 +248,10 @@ def produce(request, patch, authorization, owner_id, body):
         command = Command(output=body.selection)
     reasons = _delivery_reasons(body, command)
     if reasons:
-        return {"state": "BLOCKED", "reasons": reasons}
+        response = {"state": "BLOCKED", "reasons": reasons}
+        if body.command and "GROUNDED_TITLE_AND_FACT_REQUIRED" in reasons:
+            response.update(_screenshot_preview(body))
+        return response
 
     mode = promo.configured_store()
     try:

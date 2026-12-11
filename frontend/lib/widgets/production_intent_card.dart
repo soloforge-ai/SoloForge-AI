@@ -208,12 +208,15 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     _submitted = body;
     final product = analysis['product'];
     _grounded = product is Map ? Map<String, dynamic>.from(product) : null;
-    final screenshot = analysis['screenshot_text'];
-    _screenshotText = screenshot is Map ? Map<String, dynamic>.from(screenshot) : null;
-    _screenshotDraft.text = _screenshotText?['text'] as String? ?? '';
+    _setScreenshotText(analysis['screenshot_text']);
     _options = List<Map<String, dynamic>>.from(analysis['options'] as List);
     final source = analysis['source'] as Map?;
     _spoilerStatus = source?['spoiler'] as String?;
+  }
+
+  void _setScreenshotText(Object? screenshot) {
+    _screenshotText = screenshot is Map ? Map<String, dynamic>.from(screenshot) : null;
+    _screenshotDraft.text = _screenshotText?['text'] as String? ?? '';
   }
 
   Future<void> _produce(Map<String, dynamic> body) async {
@@ -221,6 +224,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     if (!mounted) return;
     if (result['state'] == 'BLOCKED') {
       _error = _explain(result['reasons']);
+      if (body.containsKey('command')) _setScreenshotText(result['screenshot_text']);
       return;
     }
     await _open(result);
@@ -289,6 +293,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
         Text('Create from your source', style: Theme.of(context).textTheme.titleLarge),
         _field(_source, 'Original text or excerpt', lines: 3),
         DropdownButtonFormField<String>(
+          isExpanded: true,
           initialValue: _kind,
           decoration: const InputDecoration(labelText: 'Source context'),
           items: const [
@@ -299,6 +304,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
           onChanged: _busy ? null : (value) { _kind = value!; _changed(); },
         ),
         DropdownButtonFormField<String>(
+          isExpanded: true,
           initialValue: _output,
           decoration: const InputDecoration(labelText: 'Requested output'),
           items: const [
