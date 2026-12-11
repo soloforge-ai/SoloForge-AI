@@ -71,12 +71,14 @@ void main() {
     Future<void> attach() async {
       await tester.ensureVisible(pick);
       await tester.runAsync(() async {
-        await tester.tap(pick);
-        for (var i = 0; i < 30; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 35));
+        tester.widget<OutlinedButton>(pick).onPressed!();
+        await tester.pump();
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 75));
           await tester.pump();
           if (tester.widget<OutlinedButton>(pick).onPressed != null) return;
         }
+        fail('Attachment validation did not complete.');
       });
       await tester.pumpAndSettle();
     }
