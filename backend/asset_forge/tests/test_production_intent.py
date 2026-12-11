@@ -6,7 +6,8 @@ from PIL import Image
 import pytest
 
 from test_product_promo import OTHER, TOKEN, path, picture, setup  # noqa: F401
-from backend import content_jobs_api, product_promo as promo
+from backend import content_jobs_api, product_promo as promo, production_intent
+from backend.product_review_image import _font, _supported_copy, _wrap
 
 
 BASE = "/v1/content-jobs"
@@ -156,6 +157,72 @@ def test_unsupported_or_missing_inputs_fail_closed_before_persistence(client_and
         **source, "command": {"output": "affiliate_clip", "quantity": 2}}).json()
     assert blocked == {"state": "BLOCKED", "reasons": ["UNSUPPORTED_QUANTITY"]}
     assert not rows
+
+
+def test_input_once_derives_verbatim_evidence_and_preserves_two_originals(client_and_rows):
+    client, rows = client_and_rows
+    source = product()
+    raw = "ชื่อสินค้า: ขวดน้ำพกพา\nคุณสมบัติ: ฝาปิดซิลิโคน\nFact: ความจุ 500 มล.\nลิงก์แอฟฟิลิเอต: https://example.test/store"
+    source.update(text=raw, links=[])
+    source.pop("title")
+    source.pop("facts")
+    source["attachments"][0]["name"] = "front.png"
+    source["attachments"][1].update(role="product_image", name="side.png", price_free=True)
+    analysis = client.post(INTENT + "/analyze", json=source).json()
+    assert {item["availability"] for item in analysis["options"]} == {"SUPPORTED"}
+    assert analysis["product"]["affiliate_url"] == "https://example.test/store"
+    assert analysis["product"]["title"] == "ขวดน้ำพกพา"
+    assert analysis["product"]["facts"][0] == {
+        "text": "ฝาปิดซิลิโคน", "evidence": "Owner source line 2: คุณสมบัติ: ฝาปิดซิลิโคน",
+    }
+    clip = client.post(INTENT + "/produce", json={**source, "selection": "affiliate_clip"}).json()
+    package = rows[clip["job_id"]]["content_package"]
+    assert package["local_promo"]["brief"]["claims"] == ["ฝาปิดซิลิโคน", "ความจุ 500 มล."]
+    assert package["product_grounding"]["affiliate_url"] == "https://example.test/store"
+    intent = package["production_intent"]
+    assert intent["source"]["text"] == raw and intent["source"]["title"] is None
+    assert [file["name"] for file in intent["source"]["attachments"]] == ["front.png", "side.png"]
+
+
+def test_review_copy_omits_price_and_wraps_thai_at_word_boundaries():
+    title, facts = _supported_copy("ราคา 499 บาท", [
+        promo.Fact(text="ฝาปิดซิลิโคน", evidence="Owner label"),
+        promo.Fact(text="THB 499", evidence="Owner label"),
+        promo.Fact(text="ไม่ยืนยัน", evidence=" "),
+    ], no_price=True)
+    assert title == "สรุปข้อมูลสินค้า" and facts == ["ฝาปิดซิลิโคน"]
+    sample = "ขวดน้ำพกพาพร้อมฝาปิดซิลิโคน"
+    font = _font(32, "Regular")
+    limit = font.getlength("ขวดน้ำพกพา") + 1
+    lines = _wrap(sample, font, limit, 4)
+    assert len(lines) > 1 and "".join(lines) == sample
+    assert all(font.getlength(line) <= limit for line in lines)
+
+
+def test_screenshot_text_is_previewed_without_becoming_unchecked_claims(client_and_rows, monkeypatch):
+    client, rows = client_and_rows
+    source = product()
+    source.pop("title")
+    source.pop("facts")
+    detected = "ชื่อสินค้า: ขวดน้ำ\nคุณสมบัติ: ฝาปิดซิลิโคน"
+    monkeypatch.setattr(production_intent, "transcribe_product_screenshot", lambda data: detected)
+    result = client.post(INTENT + "/analyze", json=source).json()
+    assert result["screenshot_text"]["text"] == detected
+    assert result["product"]["facts"] == []
+    blocked = client.post(INTENT + "/produce", json={**source, "selection": "affiliate_clip"}).json()
+    assert blocked == {"state": "BLOCKED", "reasons": ["GROUNDED_TITLE_AND_FACT_REQUIRED"]}
+    command = {"output": "affiliate_clip"}
+    direct = client.post(INTENT + "/produce", json={**source, "command": command}).json()
+    assert direct["state"] == "BLOCKED"
+    assert direct["screenshot_text"]["text"] == detected
+    assert not rows
+    checked = detected.replace("ขวดน้ำ", "ขวดน้ำพกพา")
+    reviewed = {**source, "text": source["text"] + "\n" + checked}
+    job = client.post(INTENT + "/produce", json={**reviewed, "command": command}).json()
+    assert job["state"] == "REVIEW_REQUIRED"
+    saved = rows[job["job_id"]]["content_package"]["production_intent"]
+    assert saved["mode"] == "DIRECT"
+    assert saved["source"]["text"] == reviewed["text"]
 
 
 def test_intent_gate_and_owner_identity(client_and_rows, setup, monkeypatch):

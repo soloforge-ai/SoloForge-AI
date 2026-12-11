@@ -52,14 +52,16 @@ jobs:
       - name: Install offline render test dependencies
         timeout-minutes: 18
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null ||
+            ! fc-list -f '%{family}\n' :lang=th | rg '^Noto Sans Thai$' >/dev/null ||
+            ! ldconfig -p | rg 'libthai\.so\.0' >/dev/null; then
             # The hosted runner's Azure mirror timed out downloading FFmpeg dependencies.
             # Retain preinstalled binaries when available; use the official HTTPS archive otherwise.
             if [ -f /etc/apt/apt-mirrors.txt ]; then
               printf '%s\n' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt
             fi
             sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ffmpeg fonts-noto-core
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ffmpeg fonts-noto-core libthai0
           fi
           ffmpeg -version
           ffprobe -version

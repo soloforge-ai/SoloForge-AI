@@ -1,17 +1,17 @@
 """Owner-scoped intake and deterministic production for an explicit deliverable."""
 
-from io import BytesIO
 import os
 from shutil import which
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
-from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, field_validator
 
 from . import product_promo as promo
-from .branding import stamp_image_bytes
+from .product_grounding import extract_local_product_source
+from .product_review_image import ReviewRendererUnavailable, render_product_review
+from .product_source_ocr import transcribe_product_screenshot
 from .content_intake import recommend_formats
 
 MAX_ATTACHMENT = 4 * 1024 * 1024
@@ -39,7 +39,7 @@ class Command(BaseModel):
 
 class Intake(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(default="", max_length=4000)
     kind: Literal["general", "product", "quote"] = "general"
     title: str | None = Field(default=None, max_length=120)
     facts: list[promo.Fact] = Field(default_factory=list, max_length=12)
@@ -116,7 +116,33 @@ def _choice(body, output, title, reason):
             "availability": "BLOCKED" if reasons else "SUPPORTED", "reasons": reasons}
 
 
-def suggestions(body):
+def _grounded_intake(body):
+    if body.kind == "quote":
+        return body, None
+    reviewed = extract_local_product_source(body.text)
+    labels = reviewed["title"] or reviewed["facts"] or reviewed["affiliate_url"]
+    has_product = (body.kind == "product" or labels or body.title or body.facts
+                   or any(file.role == "product_image" for file in body.attachments))
+    if not has_product:
+        return body, None
+    adapter = TypeAdapter(HttpUrl)
+    links = list(body.links)
+    for link in reviewed["links"]:
+        try:
+            adapter.validate_python(link)
+        except ValueError:
+            continue
+        if link not in links and len(links) < 8:
+            links.append(link)
+    title = body.title or reviewed["title"]
+    facts = body.facts or [promo.Fact(**fact) for fact in reviewed["facts"]]
+    product = {"title": title, "facts": [fact.model_dump() for fact in facts],
+               "links": links, "affiliate_url": reviewed["affiliate_url"] if reviewed["affiliate_url"] in links else None}
+    return body.model_copy(update={"title": title, "facts": facts, "links": links}), product
+
+
+def suggestions(body, *, include_transcription=True):
+    body, product = _grounded_intake(body)
     if body.command:
         reasons = _delivery_reasons(body, body.command)
         if not reasons and not _valid_attachments(body):
@@ -149,7 +175,26 @@ def suggestions(body):
         for option in options:
             if option["availability"] == "SUPPORTED":
                 option.update(availability="BLOCKED", reasons=["INVALID_SOURCE_IMAGE"])
-    return {"mode": "SUGGEST", "source": source, "options": options}
+    response = {"mode": "SUGGEST", "source": source, "options": options,
+                **({"product": product} if product else {})}
+    if include_transcription and product and (not body.title or not body.facts):
+        response.update(_screenshot_preview(body))
+    return response
+
+
+def _screenshot_preview(body):
+    screenshot = next((file for file in body.attachments if file.role == "screenshot"), None)
+    if screenshot is None:
+        return {}
+    try:
+        data = promo.decode(screenshot.data_base64, MAX_ATTACHMENT)
+        promo.validate_still(data)
+        detected = transcribe_product_screenshot(data)
+    except (HTTPException, OSError):
+        detected = ""
+    if detected and detected in body.text:
+        return {}
+    return {"screenshot_text": {"name": screenshot.name, "text": detected}}
 
 
 def _attachment_bytes(body):
@@ -173,23 +218,6 @@ def _store(mode, owner_id, job_id, data):
     return promo.store(promo.media_dir(owner_id, job_id), data, ".source")
 
 
-def _review_image(photo):
-    with Image.open(BytesIO(photo)) as image:
-        fitted = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGBA"), (960, 900))
-    canvas = Image.new("RGBA", (1080, 1080), "white")
-    canvas.alpha_composite(fitted, ((1080 - fitted.width) // 2, 108 + (900 - fitted.height) // 2))
-    draw = ImageDraw.Draw(canvas)
-    draw.text((60, 40), "Product review", font=ImageFont.load_default(size=36), fill="#191919")
-    output = BytesIO()
-    canvas.convert("RGB").save(output, "PNG")
-    png, _ = stamp_image_bytes(output.getvalue())
-    with Image.open(BytesIO(png)) as checked:
-        if checked.format != "PNG" or checked.size != (1080, 1080):
-            raise ValueError("Unexpected review image format")
-        checked.verify()
-    return png
-
-
 def _summary(job):
     package = job["content_package"]
     intent = package["production_intent"]
@@ -210,15 +238,20 @@ def list_jobs(request, owner_id):
 
 
 def produce(request, patch, authorization, owner_id, body):
+    original = body
+    body, product = _grounded_intake(body)
     command = body.command
     if command is None:
-        options = suggestions(body)["options"]
+        options = suggestions(body, include_transcription=False)["options"]
         if not any(choice["id"] == body.selection for choice in options):
             return {"state": "BLOCKED", "reasons": ["SELECT_RECOMMENDATION"]}
         command = Command(output=body.selection)
     reasons = _delivery_reasons(body, command)
     if reasons:
-        return {"state": "BLOCKED", "reasons": reasons}
+        response = {"state": "BLOCKED", "reasons": reasons}
+        if body.command and "GROUNDED_TITLE_AND_FACT_REQUIRED" in reasons:
+            response.update(_screenshot_preview(body))
+        return response
 
     mode = promo.configured_store()
     try:
@@ -226,13 +259,15 @@ def produce(request, patch, authorization, owner_id, body):
     except HTTPException:
         return {"state": "BLOCKED", "reasons": ["INVALID_SOURCE_IMAGE"]}
     photo_index = next(i for i, file in enumerate(body.attachments) if file.role == "product_image")
-    source = body.model_dump(mode="json", exclude={"command", "selection", "attachments"})
+    source = original.model_dump(mode="json", exclude={"command", "selection", "attachments"})
     source["attachments"] = [
         {"role": file.role, "name": file.name, "price_free": file.price_free, "sha256": promo.sha(data)}
         for file, data in zip(body.attachments, attachments, strict=True)
     ]
     context = {"source": source, "mode": "DIRECT" if body.command else "SUGGEST",
                "command": command.model_dump(), "media_store": mode}
+    if product and (body != original or product["affiliate_url"]):
+        context["grounded_product"] = product
     snapshot = promo.digest(context)
     job_id = str(uuid5(NAMESPACE_URL, f"soloforge-intent-v1/{owner_id}/{snapshot}"))
 
@@ -257,7 +292,8 @@ def produce(request, patch, authorization, owner_id, body):
         if command.output == "affiliate_clip":
             brief = _video_brief(body, body.attachments[photo_index])
         else:
-            png = _review_image(attachments[photo_index])
+            png = render_product_review(attachments[photo_index], title=body.title,
+                                        facts=body.facts, no_price=command.no_price)
 
         for ref, data in zip(source["attachments"], attachments, strict=True):
             ref["object"] = _store(mode, owner_id, job_id, data)
@@ -278,6 +314,8 @@ def produce(request, patch, authorization, owner_id, body):
                 raise HTTPException(503, "Content Job persistence failed")
             job = rows[0]
         return _summary(job)
+    except ReviewRendererUnavailable:
+        return {"state": "BLOCKED", "reasons": ["RENDERER_UNAVAILABLE"]}
     except (RuntimeError, OSError):
         # A duplicate or ambiguous insert can be reconciled by its immutable input ID.
         try:

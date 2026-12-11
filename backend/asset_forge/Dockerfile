@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 ffmpeg fonts-noto-core \
+    && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 ffmpeg fonts-noto-core libthai0 tesseract-ocr tesseract-ocr-tha \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./

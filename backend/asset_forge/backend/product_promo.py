@@ -249,6 +249,10 @@ def prepare(request, patch, authorization, body, job_id=None, *, new_job_id=None
     if previous:
         require_render_available(previous)
     facts, grounding = validate_brief(body)
+    if production_intent is not None:
+        grounded = production_intent.get("grounded_product", {})
+        if grounded.get("affiliate_url"):
+            grounding["affiliate_url"] = grounded["affiliate_url"]
     image = decode(body.image_base64, MEDIA_TYPES[".source"][1])
     validate_still(image)
     audio = decode(body.audio_base64, MEDIA_TYPES[".audio"][1]) if body.audio_base64 else None

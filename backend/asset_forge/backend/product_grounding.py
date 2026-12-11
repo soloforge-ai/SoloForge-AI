@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import urllib.parse
 import urllib.request
@@ -22,6 +23,33 @@ _DEFAULT_ALLOWED_HOST_SUFFIXES = (
 
 class ProductGroundingError(RuntimeError):
     """Raised when a commercial job lacks a safe, usable product reference."""
+
+
+def extract_local_product_source(text: str) -> dict:
+    """Read explicitly labelled evidence; keep values verbatim and never fetch links."""
+    labels = re.compile(
+        r"^(ชื่อสินค้า|สินค้า|product(?: name)?|คุณสมบัติ|ข้อเท็จจริง|สเปก|facts?|specifications?|"
+        r"ลิงก์แอฟฟิลิเอต|ลิงก์พันธมิตร|affiliate(?: link)?)\s*[:：]\s*(.+)$", re.I,
+    )
+    title, affiliate = None, None
+    facts = []
+    links = list(dict.fromkeys(re.findall(r'https://[^\s<>"”]+', text)))[:8]
+    for number, line in enumerate(text.splitlines(), 1):
+        match = labels.fullmatch(line.strip())
+        if not match:
+            continue
+        label, value = match.group(1).lower(), match.group(2).strip()
+        if not value or any(ord(char) < 32 for char in value):
+            continue
+        if label in {"ชื่อสินค้า", "สินค้า", "product", "product name"}:
+            if title is None and len(value) <= 120:
+                title = value
+        elif label.startswith(("ลิงก์", "affiliate")):
+            if affiliate is None and value in links:
+                affiliate = value
+        elif len(value) <= 180 and value not in {fact["text"] for fact in facts}:
+            facts.append({"text": value, "evidence": f"Owner source line {number}: {line.strip()}"[:500]})
+    return {"title": title, "facts": facts[:12], "links": links, "affiliate_url": affiliate}
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
