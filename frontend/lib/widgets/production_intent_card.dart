@@ -110,29 +110,36 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     if (file.size > _byteLimit || data.length > _byteLimit) return 'exceeds 4 MB.';
     if (file.name.length > 255) return 'file name exceeds 255 characters.';
     if (!_supportedHeader(data)) return 'use JPEG, PNG or WebP.';
+    const dimensionError = 'image dimensions are outside the allowed range.';
+    bool validDimensions(int width, int height) =>
+        width * height >= 256 && width * height <= 24000000;
+    var checkedDimensions = false;
+    var rejectedDimensions = false;
     try {
       final buffer = await ui.ImmutableBuffer.fromUint8List(data);
+      final codec = await ui.instantiateImageCodecWithSize(buffer,
+        getTargetSize: (width, height) {
+          checkedDimensions = true;
+          rejectedDimensions = !validDimensions(width, height);
+          if (rejectedDimensions) throw const FormatException(dimensionError);
+          return ui.TargetImageSize(width: width > 96 ? 96 : width);
+        },
+      );
       try {
-        final descriptor = await ui.ImageDescriptor.encoded(buffer);
+        if (codec.frameCount != 1) return 'choose a still image.';
+        final frame = await codec.getNextFrame();
         try {
-          final pixels = descriptor.width * descriptor.height;
-          if (pixels < 256 || pixels > 24000000) return 'image dimensions are outside the allowed range.';
-          final codec = await descriptor.instantiateCodec(targetWidth: 96);
-          try {
-            if (codec.frameCount != 1) return 'choose a still image.';
-            final frame = await codec.getNextFrame();
-            frame.image.dispose();
-          } finally {
-            codec.dispose();
+          if (!checkedDimensions && !validDimensions(frame.image.width, frame.image.height)) {
+            return dimensionError;
           }
         } finally {
-          descriptor.dispose();
+          frame.image.dispose();
         }
       } finally {
-        buffer.dispose();
+        codec.dispose();
       }
     } catch (_) {
-      return 'image could not be decoded.';
+      return rejectedDimensions ? dimensionError : 'image could not be decoded.';
     }
     return null;
   }
