@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, field_v
 from . import product_promo as promo
 from .product_grounding import extract_local_product_source
 from .product_review_image import ReviewRendererUnavailable, render_product_review
+from .product_source_ocr import transcribe_product_screenshot
 from .content_intake import recommend_formats
 
 MAX_ATTACHMENT = 4 * 1024 * 1024
@@ -140,7 +141,7 @@ def _grounded_intake(body):
     return body.model_copy(update={"title": title, "facts": facts, "links": links}), product
 
 
-def suggestions(body):
+def suggestions(body, *, include_transcription=True):
     body, product = _grounded_intake(body)
     if body.command:
         reasons = _delivery_reasons(body, body.command)
@@ -174,8 +175,20 @@ def suggestions(body):
         for option in options:
             if option["availability"] == "SUPPORTED":
                 option.update(availability="BLOCKED", reasons=["INVALID_SOURCE_IMAGE"])
-    return {"mode": "SUGGEST", "source": source, "options": options,
-            **({"product": product} if product else {})}
+    response = {"mode": "SUGGEST", "source": source, "options": options,
+                **({"product": product} if product else {})}
+    if include_transcription and product and (not body.title or not body.facts):
+        screenshot = next((file for file in body.attachments if file.role == "screenshot"), None)
+        if screenshot:
+            try:
+                data = promo.decode(screenshot.data_base64, MAX_ATTACHMENT)
+                promo.validate_still(data)
+                detected = transcribe_product_screenshot(data)
+            except (HTTPException, OSError):
+                detected = ""
+            if not detected or detected not in body.text:
+                response["screenshot_text"] = {"name": screenshot.name, "text": detected}
+    return response
 
 
 def _attachment_bytes(body):
@@ -223,7 +236,7 @@ def produce(request, patch, authorization, owner_id, body):
     body, product = _grounded_intake(body)
     command = body.command
     if command is None:
-        options = suggestions(body)["options"]
+        options = suggestions(body, include_transcription=False)["options"]
         if not any(choice["id"] == body.selection for choice in options):
             return {"state": "BLOCKED", "reasons": ["SELECT_RECOMMENDATION"]}
         command = Command(output=body.selection)

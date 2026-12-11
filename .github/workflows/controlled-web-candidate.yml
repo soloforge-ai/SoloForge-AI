@@ -134,4 +134,6 @@ jobs:
                   server.wait(timeout=10)
           for command in ("ffmpeg", "ffprobe"):
               subprocess.run([command, "-version"], check=True, stdout=subprocess.DEVNULL)
+          ocr_languages = subprocess.check_output(["tesseract", "--list-langs"], text=True)
+          assert {"tha", "eng"} <= set(ocr_languages.splitlines())
           PY

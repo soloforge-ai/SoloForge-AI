@@ -14,9 +14,10 @@ const kProductionIntentEnabled = bool.fromEnvironment(
 );
 
 class ProductionIntentCard extends StatefulWidget {
-  const ProductionIntentCard({super.key, required this.service});
+  const ProductionIntentCard({super.key, required this.service, this.filePicker});
 
   final ContentJobService service;
+  final FilePicker? filePicker;
 
   @override
   State<ProductionIntentCard> createState() => _ProductionIntentCardState();
@@ -43,11 +44,13 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
   final _evidence = TextEditingController();
   final _link = TextEditingController();
   final _reference = TextEditingController();
+  final _screenshotDraft = TextEditingController();
   static const _fileLimit = 4;
   static const _byteLimit = 4 * 1024 * 1024;
   final _files = <({String name, String role, Uint8List bytes})>[];
   List<String> _attachmentErrors = [];
   Map<String, dynamic>? _grounded;
+  Map<String, dynamic>? _screenshotText;
   String _progress = '';
   String _kind = 'general';
   String _output = 'suggest';
@@ -66,6 +69,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
       _submitted = null;
       _options = [];
       _grounded = null;
+      _screenshotText = null;
       _spoilerStatus = null;
       _error = null;
     });
@@ -134,7 +138,7 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
   }
 
   Future<void> _attach(String role) async {
-    final result = await FilePicker.platform.pickFiles(
+    final result = await (widget.filePicker ?? FilePicker.platform).pickFiles(
       type: FileType.custom, allowedExtensions: const ['jpg', 'jpeg', 'png', 'webp'],
       allowMultiple: true, withData: true, readSequential: true,
     );
@@ -204,6 +208,9 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     _submitted = body;
     final product = analysis['product'];
     _grounded = product is Map ? Map<String, dynamic>.from(product) : null;
+    final screenshot = analysis['screenshot_text'];
+    _screenshotText = screenshot is Map ? Map<String, dynamic>.from(screenshot) : null;
+    _screenshotDraft.text = _screenshotText?['text'] as String? ?? '';
     _options = List<Map<String, dynamic>>.from(analysis['options'] as List);
     final source = analysis['source'] as Map?;
     _spoilerStatus = source?['spoiler'] as String?;
@@ -231,9 +238,21 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
     }
   }
 
+  Future<void> _useScreenshotText() async {
+    final text = _screenshotDraft.text.trim();
+    if (text.isEmpty) return;
+    final combined = [_source.text, text].where((part) => part.isNotEmpty).join('\n');
+    if (combined.length > 4000) {
+      throw const FormatException('Keep the original source under 4,000 characters.');
+    }
+    _source.text = combined;
+    _changed();
+    await _submit();
+  }
+
   @override
   void dispose() {
-    for (final controller in [_source, _title, _facts, _evidence, _link, _reference]) {
+    for (final controller in [_source, _title, _facts, _evidence, _link, _reference, _screenshotDraft]) {
       controller.dispose();
     }
     super.dispose();
@@ -357,6 +376,25 @@ class _ProductionIntentCardState extends State<ProductionIntentCard> {
           for (final fact in product['facts'] as List? ?? const [])
             Text((fact as Map)['text'] as String),
           if (product['affiliate_url'] case final String url) Text(url),
+        ],
+        if (_screenshotText case {'text': final String text, 'name': final name}) ...[
+          if (text.isEmpty)
+            Text('Text could not be read from ${name ?? "the first screenshot"}.'),
+          if (text.isNotEmpty) ...[
+            Text('Check and correct text read from ${name ?? "the first screenshot"}'),
+            TextField(
+              controller: _screenshotDraft,
+              enabled: !_busy,
+              maxLines: 4,
+              decoration: const InputDecoration(labelText: 'Recognized screenshot text'),
+            ),
+            OutlinedButton(
+              onPressed: _busy ? null : () => _run(
+                _useScreenshotText, progress: 'Analyzing your checked source…',
+              ),
+              child: const Text('Use checked screenshot text'),
+            ),
+          ],
         ],
         if (_spoilerStatus != null)
           Text(switch (_spoilerStatus) {

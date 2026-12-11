@@ -42,9 +42,9 @@ class OfflineBatchPicker extends FilePicker {
   }
 }
 
-Future<void> openCard(WidgetTester tester, OfflineIntentService service) async {
+Future<void> openCard(WidgetTester tester, OfflineIntentService service, {FilePicker? filePicker}) async {
   await tester.pumpWidget(MaterialApp(home: Scaffold(
-    body: SingleChildScrollView(child: ProductionIntentCard(service: service)),
+    body: SingleChildScrollView(child: ProductionIntentCard(service: service, filePicker: filePicker)),
   )));
 }
 
@@ -57,15 +57,13 @@ void main() {
 
     final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAALUlEQVR4nGNUi+lhoCVgoqnpoxaMWjBqwagFoxaMWjBqwagFoxaMWjBqARUBAFgwAU6ZORafAAAAAElFTkSuQmCC');
     PlatformFile photo(String name) => PlatformFile(name: name, size: png.length, bytes: png);
-    final old = FilePicker.platform;
-    addTearDown(() => FilePicker.platform = old);
-    FilePicker.platform = OfflineBatchPicker([
+    final filePicker = OfflineBatchPicker([
       [photo('front.png'), photo('side.png'),
         PlatformFile(name: 'bad.png', size: 3, bytes: Uint8List.fromList([1, 2, 3]))],
       [photo('detail.png')],
     ]);
     final service = OfflineIntentService();
-    await openCard(tester, service);
+    await openCard(tester, service, filePicker: filePicker);
     tester.widget<DropdownButton<String>>(find.byType(DropdownButton<String>).first)
         .onChanged!('product');
     await tester.pumpAndSettle();

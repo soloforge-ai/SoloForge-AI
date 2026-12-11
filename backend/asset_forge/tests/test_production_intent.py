@@ -6,7 +6,7 @@ from PIL import Image
 import pytest
 
 from test_product_promo import OTHER, TOKEN, path, picture, setup  # noqa: F401
-from backend import content_jobs_api, product_promo as promo
+from backend import content_jobs_api, product_promo as promo, production_intent
 from backend.product_review_image import _font, _supported_copy, _wrap
 
 
@@ -197,6 +197,23 @@ def test_review_copy_omits_price_and_wraps_thai_at_word_boundaries():
     lines = _wrap(sample, font, limit, 4)
     assert len(lines) > 1 and "".join(lines) == sample
     assert all(font.getlength(line) <= limit for line in lines)
+
+
+def test_screenshot_text_is_previewed_without_becoming_unchecked_claims(client_and_rows, monkeypatch):
+    client, rows = client_and_rows
+    source = product()
+    source.pop("title")
+    source.pop("facts")
+    detected = "ชื่อสินค้า: ขวดน้ำ\nคุณสมบัติ: ฝาปิดซิลิโคน"
+    monkeypatch.setattr(production_intent, "transcribe_product_screenshot", lambda data: detected)
+    result = client.post(INTENT + "/analyze", json=source).json()
+    assert result["screenshot_text"]["text"] == detected
+    assert result["product"]["facts"] == []
+    blocked = client.post(INTENT + "/produce", json={**source, "selection": "affiliate_clip"}).json()
+    assert blocked == {"state": "BLOCKED", "reasons": ["GROUNDED_TITLE_AND_FACT_REQUIRED"]}
+    assert not rows
+    reviewed = {**source, "text": source["text"] + "\n" + detected}
+    assert client.post(INTENT + "/produce", json={**reviewed, "selection": "affiliate_clip"}).json()["state"] == "REVIEW_REQUIRED"
 
 
 def test_intent_gate_and_owner_identity(client_and_rows, setup, monkeypatch):
